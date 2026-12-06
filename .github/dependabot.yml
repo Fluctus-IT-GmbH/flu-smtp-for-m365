@@ -1,0 +1,36 @@
+# Dependabot hält Pakete und GitHub Actions aktuell. Sicherheitsupdates kommen sofort, wenn eine Lücke
+# bekannt wird; normale Updates täglich (NuGet) bzw. wöchentlich (Actions). Patch- und Minor-Updates und alle
+# Sicherheitsupdates übernimmt .github/workflows/dependabot-auto-merge.yml automatisch, sobald alle Prüfungen
+# grün sind. .github/workflows/auto-release.yml veröffentlicht sie danach als Patch-Release.
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directories:
+      - /src/Flu.SmtpForM365
+      - /tests/Flu.SmtpForM365.Tests
+      - /installer
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 10
+    labels: [dependencies]
+    groups:
+      nuget-minor-und-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Hauptversionen von .NET passen nur zum jeweiligen Zielframework (net10.0).
+      - dependency-name: "Microsoft.AspNetCore.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
+      # WiX ab Version 6 verlangt von Firmen mit Umsatz die Open Source Maintenance Fee.
+      - dependency-name: "WixToolset.*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    labels: [dependencies]
+    groups:
+      actions:
+        patterns: ["*"]

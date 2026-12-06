@@ -1,0 +1,47 @@
+name: Sicherheitsupdates veröffentlichen
+
+# Täglich prüfen, ob seit dem letzten Release
+#   - Dependabot Pakete aktualisiert hat (z. B. wegen einer Sicherheitslücke) oder
+#   - Microsoft eine neue .NET-10-Laufzeit veröffentlicht hat (das MSI bringt die Laufzeit mit).
+# Wenn ja: nächstes Patch-Release bauen, testinstallieren und veröffentlichen (build.yml mit release_version).
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Prüfen und ggf. Release anstoßen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          if [ -z "$tag" ]; then echo "Noch kein Release vorhanden."; exit 0; fi
+
+          body=$(gh release view "$tag" --json body -q .body)
+          released=$(grep -oP 'Enthaltene \.NET-Laufzeit: \K[0-9]+\.[0-9]+\.[0-9]+' <<< "$body" || true)
+          latest=$(curl -fsSL https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json | jq -r '."latest-runtime"')
+          deps=$(git log "$tag"..origin/main --format='%an' | grep -c '^dependabot\[bot\]$' || true)
+
+          echo "Letztes Release: $tag, Laufzeit ${released:-unbekannt}, aktuelle Laufzeit $latest, Dependabot-Commits seit dem Release: $deps"
+          reasons=()
+          if [ "$released" != "$latest" ]; then reasons+=(".NET-Laufzeit $latest (bisher ${released:-unbekannt})"); fi
+          if [ "$deps" -gt 0 ]; then reasons+=("$deps Paket-Updates von Dependabot"); fi
+          if [ ${#reasons[@]} -eq 0 ]; then echo "Alles aktuell, kein Release nötig."; exit 0; fi
+
+          next=$(awk -F. '{ printf "%d.%d.%d", $1, $2, $3 + 1 }' <<< "${tag#v}")
+          reason=$(printf '%s; ' "${reasons[@]}"); reason=${reason%; }
+          echo "Starte Release v$next: $reason"
+          gh workflow run build.yml --ref main -f release_version="$next" -f release_reason="$reason"

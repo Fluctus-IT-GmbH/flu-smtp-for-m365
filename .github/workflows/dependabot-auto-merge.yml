@@ -1,0 +1,28 @@
+name: Dependabot automatisch übernehmen
+
+# Sicherheitsupdates sowie Patch- und Minor-Updates von Dependabot werden automatisch übernommen.
+# "Auto-Merge" wartet, bis die Pflichtprüfung "build" (Tests, MSI, Testinstallation) grün ist.
+# Hauptversionen ohne Sicherheitsbezug bleiben zur Prüfung durch einen Menschen offen.
+
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Auto-Merge einschalten
+        if: steps.meta.outputs.ghsa-id != '' || steps.meta.outputs.update-type != 'version-update:semver-major'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR_URL"

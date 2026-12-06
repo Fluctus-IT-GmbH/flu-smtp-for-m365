@@ -1,0 +1,13 @@
+<Project>
+  <!--
+    Schwachstellenprüfung bei jedem Restore (NuGet Audit gegen die GitHub Advisory Database).
+    Bekannte Lücken mittlerer, hoher oder kritischer Schwere in direkten oder indirekten Paketen
+    lassen den Build fehlschlagen. Dependabot liefert die Korrektur als Pull Request.
+  -->
+  <PropertyGroup>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1902;NU1903;NU1904</WarningsAsErrors>
+  </PropertyGroup>
+</Project>
