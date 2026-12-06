@@ -1,0 +1,24 @@
+<!--
+  MSI-Installer für Fluctus SMTP for Microsoft 365.
+  WiX Toolset 5.0.2 (Lizenz MS-RL). Neuere WiX-Versionen verlangen von Firmen mit Umsatz die
+  Open Source Maintenance Fee.
+
+  Bauen (nach dotnet publish in PublishDir):
+    dotnet build installer -c Release -p:ProductVersion=1.0.0 -p:PublishDir=..\artifacts\publish\
+-->
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">1.0.0</ProductVersion>
+    <PublishDir Condition="'$(PublishDir)' == ''">$(MSBuildThisFileDirectory)..\artifacts\publish\</PublishDir>
+    <OutputName>FluSmtpForM365-$(ProductVersion)</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <Cultures>de-DE</Cultures>
+    <DefineConstants>ProductVersion=$(ProductVersion);PublishDir=$(PublishDir)</DefineConstants>
+    <OutputPath>$(MSBuildThisFileDirectory)..\artifacts\installer\</OutputPath>
+    <IntermediateOutputPath>$(MSBuildThisFileDirectory)obj\$(ProductVersion)\</IntermediateOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

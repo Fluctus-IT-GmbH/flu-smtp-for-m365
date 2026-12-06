@@ -27,7 +27,8 @@ No SMTP AUTH, no basic authentication and no inbound connector are required.
 - **Local web console** on `http://localhost:9025` with Windows authentication.
 - **No phone-home:** the service connects to Microsoft 365 only. No telemetry, no self-updater.
 
-Requirements: Windows Server 2019 or later, ASP.NET Core Runtime 10 (x64). The user interface and the
+Installation: MSI package from the [releases](https://github.com/SvenBalje/flu-smtp-for-m365/releases), built and
+test-installed by GitHub Actions. Requirements: Windows Server 2019 or later (x64); the .NET runtime is included. The user interface and the
 documentation below are in German. Licensed under the [Apache License 2.0](LICENSE).
 
 </details>
@@ -38,25 +39,27 @@ documentation below are in German. Licensed under the [Apache License 2.0](LICEN
 
 | | |
 |---|---|
-| Plattform | Windows Server 2019 oder neuer, ASP.NET Core Runtime 10 (x64) |
+| Plattform | Windows Server 2019 oder neuer (x64). Das MSI bringt die .NET-Laufzeit mit. |
 | Dienst | `FluSmtpForM365`, läuft unter dem virtuellen Konto `NT SERVICE\FluSmtpForM365` |
 | SMTP | Port 25 (einstellbar), optional STARTTLS, Freigabe nur für eingetragene IP-Adressen und Netze |
 | Zustellung | Microsoft Graph, Anmeldung per Zertifikat (kein Client-Secret) |
 | Rechte in Microsoft 365 | Exchange-RBAC für Anwendungen, begrenzt auf die Postfächer einer Gruppe |
 | Mailgröße | bis ca. 3 MB (nur *Mail.Send*), umschaltbar auf bis zu 150 MB (zusätzlich *Mail.ReadWrite*) |
 | Verwaltung | Weboberfläche unter `http://localhost:9025`, nur auf dem Server selbst, Windows-Anmeldung |
-| Einrichtung | Assistent in der Verwaltung: als Administrator anmelden, den Rest richtet das Relay ein |
+| Installation | MSI-Paket aus den [Releases](https://github.com/SvenBalje/flu-smtp-for-m365/releases), auch unbeaufsichtigt (`msiexec /qn`) |
+| Einrichtung | Assistent in der Verwaltung: als Administrator anmelden, den Rest richtet das Relay ein. Alternativ per PowerShell-Skript. |
 | Daten | `%ProgramData%\Fluctus\SmtpForM365` (Konfiguration, Warteschlange, Protokolle) |
 
 ## Sicherheitskonzept
 
 **Keine Verbindungen außer zu Microsoft 365.** Der Dienst sendet keine Telemetrie, lädt nichts aus dem Internet
-nach und hat keinen eingebauten Updater. Updates kommen als Paket, das `build.ps1` erzeugt:
+nach und hat keinen eingebauten Updater. Updates installieren Sie selbst:
 
-- Offizielle Pakete der Fluctus IT GmbH sind mit deren Code-Signing-Zertifikat signiert (Authenticode).
-- `SHA256SUMS.txt` enthält die Prüfsummen aller Dateien.
-- `Install-FluSmtpForM365.ps1 -RequireSignature` installiert nur gültig signierte Dateien.
-- Die .NET-Laufzeit hält Microsoft Update aktuell.
+- Das MSI baut GitHub Actions nachvollziehbar aus dem Quellcode dieses Repositorys. `SHA256SUMS.txt` im Release
+  enthält die Prüfsumme.
+- Ist im Repository ein Code-Signing-Zertifikat hinterlegt, signiert der Workflow Programm und MSI (Authenticode).
+- Das MSI bringt die .NET-Laufzeit mit. Sicherheitsupdates der Laufzeit kommen deshalb mit neuen Releases, nicht
+  über Microsoft Update.
 
 **Kein auslesbares Geheimnis.**
 
@@ -100,25 +103,51 @@ Gerät ──SMTP──▶ Freigabeliste (IP) ──▶ Absenderprüfung ──�
 
 ## Installation
 
+### 1. Programm installieren
+
+Das MSI-Paket aus den [Releases](https://github.com/SvenBalje/flu-smtp-for-m365/releases) laden und die
+Prüfsumme mit `SHA256SUMS.txt` vergleichen:
+
+```powershell
+Get-FileHash .\FluSmtpForM365-1.0.0.msi -Algorithm SHA256
+```
+
+Dann per Doppelklick installieren oder unbeaufsichtigt, z. B. per Softwareverteilung:
+
+```powershell
+msiexec /i FluSmtpForM365-1.0.0.msi /qn /l*v install.log
+```
+
+Das MSI
+
+- installiert das Programm mit .NET-Laufzeit nach `%ProgramFiles%\Fluctus\SmtpForM365`,
+- richtet den Dienst `FluSmtpForM365` unter dem virtuellen Konto `NT SERVICE\FluSmtpForM365` ein
+  (verzögerter Start, Neustart bei Absturz) und startet ihn,
+- beschränkt `%ProgramData%\Fluctus\SmtpForM365` auf SYSTEM, Administratoren und den Dienst,
+- legt die lokale Gruppe „Fluctus SMTP for Microsoft 365 Admins“ an (Zugriff auf die Verwaltung neben den
+  Administratoren),
+- legt eine Firewall-Regel für eingehendes SMTP an. Welche Geräte tatsächlich einliefern dürfen, bestimmt die
+  IP-Freigabe in der Verwaltung.
+
+Solange das MSI nicht signiert ist, warnt Windows SmartScreen beim Doppelklick („Unbekannter Herausgeber“).
+Prüfen Sie dann die Prüfsumme und wählen **Weitere Informationen → Trotzdem ausführen**.
+
+### 2. Microsoft 365 verbinden
+
 Es gibt zwei Wege. Beide richten dasselbe ein: Anwendung ohne API-Berechtigungen, Zertifikat,
 Exchange-RBAC für eine Gruppe.
 
-- **Assistent in der Verwaltung (empfohlen):** Programm installieren, Verwaltung öffnen, bei Microsoft 365
-  anmelden. Keine PowerShell-Module nötig.
-- **PowerShell-Skript:** für Server ohne Browser oder wenn die Einrichtungs-App nicht verwendet werden soll.
+- **Assistent in der Verwaltung (empfohlen):** Verwaltung öffnen, bei Microsoft 365 anmelden. Keine
+  PowerShell-Module nötig. Setzt eine eingetragene [Einrichtungs-App](#einrichtungs-app) voraus.
+- **PowerShell-Skript:** für Server ohne Browser oder ohne Einrichtungs-App.
 
-### Mit dem Assistenten
+#### Mit dem Assistenten
 
-1. Programm und Dienst installieren:
-
-   ```powershell
-   .\Install-FluSmtpForM365.ps1 -SkipMicrosoft365 -AllowList 192.168.10.25, 192.168.20.0/24 -RequireSignature
-   ```
-
-2. Auf dem Server `http://localhost:9025` öffnen, Reiter **Microsoft 365**.
-3. Absendergruppe wählen: eine vorhandene E-Mail-aktivierte Sicherheitsgruppe oder eine neue, deren
+1. Auf dem Server `http://localhost:9025` öffnen, Reiter **Microsoft 365**. Ist dort ein Hinweis zu sehen, dass
+   der Assistent nicht verfügbar ist, fehlt die Client-ID der [Einrichtungs-App](#einrichtungs-app).
+2. Absendergruppe wählen: eine vorhandene E-Mail-aktivierte Sicherheitsgruppe oder eine neue, deren
    Postfächer Sie gleich eintragen.
-4. **Bei Microsoft 365 anmelden und einrichten** klicken und mit einem **Globalen Administrator** anmelden.
+3. **Bei Microsoft 365 anmelden und einrichten** klicken und mit einem **Globalen Administrator** anmelden.
    Beim ersten Mal fragt Microsoft nach der Zustimmung für die Einrichtungs-App (in offiziellen Paketen die
    der Fluctus IT GmbH, bei eigenen Builds Ihre eigene, siehe [Einrichtungs-App](#einrichtungs-app)).
 
@@ -145,24 +174,23 @@ Administrator darf, und nur, solange er angemeldet ist. Die Token liegen nur im 
 dem Lauf verworfen. Die Exchange-Schritte laufen über dieselbe REST-Schnittstelle, die das Modul
 ExchangeOnlineManagement verwendet. Auf dem Server läuft dafür kein PowerShell.
 
-### Mit dem PowerShell-Skript
+#### Mit dem PowerShell-Skript
 
-#### Voraussetzungen
+Voraussetzungen:
 
-- Windows Server mit [ASP.NET Core Runtime 10 (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)
 - PowerShell 5.1 oder 7, als Administrator gestartet
 - Module `Microsoft.Graph.Authentication`, `Microsoft.Graph.Applications` und `ExchangeOnlineManagement`
 - Ein Konto mit den Rollen *Anwendungsadministrator* und *Exchange-Administrator* für die einmalige Einrichtung
 - Eine **E-Mail-aktivierte Sicherheitsgruppe** mit den Postfächern, über die das Relay senden darf,
   z. B. `relay-absender@firma.de`
 
-#### Neu einrichten
+Das MSI legt das Skript unter `Tools` ab. Mit `-Microsoft365Only` nutzt es die installierte Version:
 
 ```powershell
-.\Install-FluSmtpForM365.ps1 -TenantId firma.onmicrosoft.com `
+& "$env:ProgramFiles\Fluctus\SmtpForM365\Tools\Install-FluSmtpForM365.ps1" -Microsoft365Only `
+    -TenantId firma.onmicrosoft.com `
     -SenderGroup relay-absender@firma.de `
-    -AllowList 192.168.10.25, 192.168.20.0/24 `
-    -RequireSignature
+    -AllowList 192.168.10.25, 192.168.20.0/24
 ```
 
 Mit `-AllowLargeMessages` vergibt das Skript zusätzlich *Mail.ReadWrite* (ebenfalls nur für die Gruppe) und
@@ -170,13 +198,13 @@ schaltet große Mails ein. Die Höchstgröße stellen Sie in der Verwaltung unte
 
 Das Skript
 
-1. kopiert die Programmdateien nach `%ProgramFiles%\Fluctus\SmtpForM365` und richtet den Dienst ein,
-2. beschränkt das Datenverzeichnis auf SYSTEM, Administratoren und den Dienst,
-3. legt die lokale Gruppe „Fluctus SMTP for Microsoft 365 Admins“ an (Zugriff auf die Verwaltung neben den Administratoren),
-4. erzeugt das Anmeldezertifikat,
-5. registriert die Anwendung in Entra ID, ohne API-Berechtigungen,
-6. legt in Exchange Online einen Verwaltungsbereich für die Gruppe an und vergibt die RBAC-Rollen,
-7. trägt alles in die Konfiguration ein und startet den Dienst.
+1. erzeugt das Anmeldezertifikat mit nicht exportierbarem Schlüssel,
+2. registriert die Anwendung in Entra ID, ohne API-Berechtigungen,
+3. legt in Exchange Online einen Verwaltungsbereich für die Gruppe an und vergibt die RBAC-Rollen,
+4. trägt alles in die Konfiguration ein und startet den Dienst neu.
+
+Ohne `-Microsoft365Only` installiert das Skript zusätzlich das Programm aus einem ZIP-Paket von `build.ps1`
+(dafür braucht der Server die [ASP.NET Core Runtime 10](https://dotnet.microsoft.com/download/dotnet/10.0)).
 
 Exchange übernimmt RBAC-Änderungen mit Verzögerung. Bis zu einer Stunde nach der Einrichtung kann Graph
 noch „Zugriff verweigert“ melden. Das Relay wiederholt solche Mails nicht automatisch, Sie können sie in der
@@ -185,20 +213,21 @@ Verwaltung unter „Fehlgeschlagen“ erneut senden.
 ### Nach der Einrichtung
 
 1. Verwaltung auf dem Server öffnen: `http://localhost:9025`
-2. Unter „Übersicht“ eine **Testmail** senden.
-3. Die **Absenderregel** eintragen (Adressen oder Domains). Ohne Regel dürfen freigegebene Geräte jede
+2. Unter „Einstellungen“ die **IP-Freigaben** der Geräte eintragen, falls noch nicht geschehen.
+3. Unter „Übersicht“ eine **Testmail** senden.
+4. Die **Absenderregel** eintragen (Adressen oder Domains). Ohne Regel dürfen freigegebene Geräte jede
    Adresse aus der Gruppe nutzen.
-4. Bei Bedarf **Benachrichtigungen** einschalten.
-5. Geräte auf den Server und Port 25 umstellen.
+5. Bei Bedarf **Benachrichtigungen** einschalten.
+6. Geräte auf den Server und Port 25 umstellen.
+
+Eigene Startparameter, etwa einen anderen Port für die Verwaltung, tragen Sie in
+`%ProgramData%\Fluctus\SmtpForM365\appsettings.local.json` ein, z. B. `{ "Web": { "Port": 9030 } }`.
+Diese Datei bleibt bei Updates erhalten.
 
 ## Update
 
-1. Neues Paket entpacken und `SHA256SUMS.txt` mit der veröffentlichten Prüfsumme vergleichen.
-2. Installieren, ohne Microsoft 365 anzufassen:
-
-```powershell
-.\Install-FluSmtpForM365.ps1 -SkipMicrosoft365 -RequireSignature
-```
+Das neue MSI einfach über die vorhandene Installation installieren (Doppelklick oder `msiexec /i … /qn`).
+Das MSI ersetzt die alte Version.
 
 Konfiguration und Warteschlange bleiben erhalten. Mails, die während des kurzen Neustarts ankommen, puffern die
 Geräte selbst und senden sie erneut.
@@ -209,22 +238,27 @@ Das Anmeldezertifikat gilt zwei Jahre. Die Verwaltung warnt 30 Tage vorher, auf 
 Am einfachsten erneuern Sie es mit dem Assistenten („Neues Anmeldezertifikat erzeugen“) oder per Skript:
 
 ```powershell
-.\Install-FluSmtpForM365.ps1 -RenewCertificate -TenantId firma.onmicrosoft.com
+& "$env:ProgramFiles\Fluctus\SmtpForM365\Tools\Install-FluSmtpForM365.ps1" -Microsoft365Only -RenewCertificate -TenantId firma.onmicrosoft.com
 ```
 
 ## Deinstallation
 
+Unter **Einstellungen → Apps → Installierte Apps** „Fluctus SMTP for Microsoft 365“ deinstallieren oder:
+
 ```powershell
-.\Uninstall-FluSmtpForM365.ps1                                    # nur Programm und Dienst
-.\Uninstall-FluSmtpForM365.ps1 -RemoveData -RemoveMicrosoft365    # alles, auch Anwendung und RBAC
+msiexec /x FluSmtpForM365-1.0.0.msi /qn
 ```
+
+Das entfernt Programm, Dienst, Firewall-Regel und lokale Gruppe. Konfiguration, Warteschlange und Protokolle in
+`%ProgramData%\Fluctus\SmtpForM365` bleiben erhalten, ebenso die Anwendung und die RBAC-Einträge in Microsoft 365.
+Die entfernt bei Bedarf `Uninstall-FluSmtpForM365.ps1 -RemoveData -RemoveMicrosoft365` aus dem Quellcode-Paket.
 
 ## Einrichtungs-App
 
-Der Assistent braucht eine mandantenfähige Einrichtungs-App. In den offiziellen Paketen der Fluctus IT GmbH ist
-deren App schon eingetragen. Wer selbst baut, registriert einmal eine eigene App in seinem Mandanten. Sie gilt
-dann für alle Mandanten, die Sie damit einrichten. Ohne Client-ID ist der Assistent aus, die Einrichtung geht
-dann mit dem PowerShell-Skript.
+Der Assistent braucht eine mandantenfähige Einrichtungs-App. Ist in einem Release die App der Fluctus IT GmbH
+eingetragen, steht das in den Release-Notizen. Sonst registrieren Sie einmal eine eigene App in Ihrem Mandanten.
+Sie gilt dann für alle Mandanten, die Sie damit einrichten. Ohne Client-ID ist der Assistent aus, die Einrichtung
+geht dann mit dem PowerShell-Skript.
 
 1. Entra ID → App-Registrierungen → **Neue Registrierung**
    - Name: z. B. `SMTP for Microsoft 365 – Einrichtung`
@@ -244,7 +278,14 @@ dann mit dem PowerShell-Skript.
    .\build.ps1 -SigningThumbprint <Fingerabdruck> -SetupClientId <Client-ID>
    ```
 
-   Oder nachträglich in `appsettings.json` unter `Setup:ClientId` eintragen.
+   Für ein installiertes MSI tragen Sie die Client-ID in `%ProgramData%\Fluctus\SmtpForM365\appsettings.local.json`
+   ein und starten den Dienst neu:
+
+   ```json
+   { "Setup": { "ClientId": "00000000-0000-0000-0000-000000000000" } }
+   ```
+
+   In GitHub Actions setzt die Repository-Variable `SETUP_CLIENT_ID` die Client-ID für alle gebauten MSI-Pakete.
 
 ## Entwicklung
 
@@ -252,7 +293,8 @@ dann mit dem PowerShell-Skript.
 |---|---|
 | Bauen | `dotnet build FluSmtpForM365.slnx` |
 | Tests | `dotnet test FluSmtpForM365.slnx` |
-| Paket erzeugen | `.\build.ps1` (optional `-SigningThumbprint <Fingerabdruck>` und `-SetupClientId <Client-ID>`) |
+| ZIP-Paket für das Skript | `.\build.ps1` (optional `-SigningThumbprint <Fingerabdruck>` und `-SetupClientId <Client-ID>`) |
+| MSI bauen | `dotnet publish src\Flu.SmtpForM365 -c Release -r win-x64 --self-contained -o artifacts\publish`, dann `dotnet build installer -c Release` |
 | Lokal starten | `ASPNETCORE_ENVIRONMENT=Development`, dann `Flu.SmtpForM365.exe` aus `bin\Debug\…` |
 
 Im Entwicklungsmodus liegen die Daten unter `%TEMP%\FluSmtpForM365-dev`, und die Anmeldung an der Verwaltung
@@ -267,6 +309,11 @@ Die übrigen Tests decken Freigabeliste, Konfigurationsprüfung, Aufbereitung de
 Anhänge, Inline-Bilder) und die Fehlerbehandlung ab. Die End-to-End-Tests starten SMTP-Server und Warteschlange
 wie im Dienst, senden per SMTP und prüfen die Anfragen an einen simulierten Graph-Endpunkt: direkter Versand,
 Entwurf mit Upload-Session, Abweisung fremder IPs und Absender, Drosselung und endgültige Fehler.
+
+Das MSI baut GitHub Actions bei jedem Push. Danach installiert der Workflow es auf einem frischen Windows,
+spielt ein Update ein, deinstalliert es wieder und prüft dabei Dienst, Rechte, Firewall-Regel, SMTP und
+Verwaltung ([`installer/Test-Installer.ps1`](installer/Test-Installer.ps1)). Ein Tag `v1.2.3` veröffentlicht das
+geprüfte MSI als Release. Gebaut wird mit WiX Toolset 5 (MS-RL).
 
 Technik: .NET 10 (LTS), ASP.NET Core, [SmtpServer](https://github.com/cosullivan/SmtpServer),
 [MimeKit](https://github.com/jstedfast/MimeKit), MSAL. Microsoft Graph wird direkt über REST angesprochen.

@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="Fluctus SMTP for Microsoft 365"
+           Manufacturer="Fluctus IT GmbH"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="{6E0F3B52-8C1D-4E7A-9B54-2F1A7C9D3E61}"
+           Language="1031"
+           Codepage="1252"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <SummaryInformation Description="SMTP-Relay für Microsoft 365 über Microsoft Graph" Manufacturer="Fluctus IT GmbH" />
+
+    <!-- Updates: alte Version zuerst entfernen. Konfiguration, Warteschlange und appsettings.local.json
+         liegen in %ProgramData% und bleiben erhalten. -->
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="Eine neuere Version von [ProductName] ist bereits installiert." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Launch Condition="Installed OR VersionNT64 &gt;= 603"
+            Message="[ProductName] benötigt Windows Server 2019 oder neuer (64 Bit)." />
+
+    <Icon Id="app.ico" SourceFile="..\src\Flu.SmtpForM365\app.ico" />
+    <Property Id="ARPPRODUCTICON" Value="app.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/SvenBalje/flu-smtp-for-m365" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/SvenBalje/flu-smtp-for-m365#readme" />
+    <Property Id="ARPCOMMENTS" Value="Verwaltung: http://localhost:9025" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="FluctusFolder" Name="Fluctus">
+        <Directory Id="INSTALLFOLDER" Name="SmtpForM365">
+          <Directory Id="ToolsFolder" Name="Tools" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.PublishDir)**">
+        <Exclude Files="$(var.PublishDir)Flu.SmtpForM365.exe" />
+      </Files>
+
+      <Component Id="ServiceExe">
+        <File Id="ServiceExe" Source="$(var.PublishDir)Flu.SmtpForM365.exe" KeyPath="yes" />
+
+        <!-- Eigenes virtuelles Dienstkonto statt LocalSystem. -->
+        <ServiceInstall Id="Service"
+                        Name="FluSmtpForM365"
+                        DisplayName="Fluctus SMTP for Microsoft 365"
+                        Description="Nimmt E-Mails per SMTP an und stellt sie über Microsoft Graph zu."
+                        Type="ownProcess"
+                        Start="auto"
+                        ErrorControl="normal"
+                        Account="NT SERVICE\FluSmtpForM365"
+                        Vital="yes" />
+        <!-- Verzögerter Start, Dienst-SID und Neustart bei Absturz setzt MachineSetup per sc.exe:
+             MsiServiceConfig gilt laut Windows-Installer-SDK als unzuverlässig. -->
+
+        <ServiceControl Id="ServiceStop" Name="FluSmtpForM365" Stop="both" Remove="uninstall" Wait="yes" />
+        <ServiceControl Id="ServiceStart" Name="FluSmtpForM365" Start="install" Wait="no" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Einrichtung per PowerShell ohne Assistent: Install-FluSmtpForM365.ps1 -Microsoft365Only -->
+    <ComponentGroup Id="Tools" Directory="ToolsFolder">
+      <Component Id="InstallScript">
+        <File Id="InstallScript" Source="..\deploy\Install-FluSmtpForM365.ps1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="Fluctus SMTP for Microsoft 365" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="Tools" />
+    </Feature>
+
+    <!-- Was Windows Installer nicht selbst kann, erledigt das Programm als SYSTEM:
+         Dienst-Einstellungen, Datenverzeichnis absichern, Ereignisquelle, lokale Gruppe, Firewall-Regel. -->
+    <CustomAction Id="MachineSetupInstall" FileRef="ServiceExe" ExeCommand="--install"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="MachineSetupUninstall" FileRef="ServiceExe" ExeCommand="--uninstall"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="MachineSetupInstall" After="InstallServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="MachineSetupUninstall" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <!-- Oberfläche: Willkommen mit Lizenz, Fortschritt, Abschluss. -->
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
+    <WixVariable Id="WixUIDialogBmp" Value="Dialog.bmp" />
+    <WixVariable Id="WixUIBannerBmp" Value="Banner.bmp" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+              Value="Der Dienst läuft. Öffnen Sie auf diesem Server http://localhost:9025 und richten Sie unter „Microsoft 365“ die Verbindung ein. Zugriff haben lokale Administratoren und die Gruppe „Fluctus SMTP for Microsoft 365 Admins“." />
+  </Package>
+</Wix>
