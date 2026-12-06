@@ -72,12 +72,14 @@ nach und hat keinen eingebauten Updater. Updates installieren Sie selbst:
 
 **Rechte nur für die Relay-Postfächer.** Die Anwendung in Entra ID bekommt keine API-Berechtigungen. Die Rechte
 vergibt Exchange-RBAC für Anwendungen, begrenzt auf die Mitglieder einer Sicherheitsgruppe: „Application
-Mail.Send“ und, nur bei großen Mails, „Application Mail.ReadWrite“. Tenant-weite Rechte wie *User.Read.All*
+Mail.Send“ und, nur bei großen Mails, „Application Mail.ReadWrite“. Wer keine Begrenzung will, wählt „Alle
+Postfächer“ (siehe [unten](#alle-postfächer-ohne-gruppe)). Tenant-weite Rechte wie *User.Read.All*
 braucht der Dienst nicht. Die Verwaltung prüft die Rollen im Zugriffstoken und warnt, wenn die Anwendung doch
 tenant-weite Rechte hat.
 
 **Verwaltung nur lokal.** Die Weboberfläche lauscht nur auf `localhost`, verlangt eine Windows-Anmeldung
-(lokale Administratoren oder eine eigene Gruppe) und schützt schreibende Aufrufe gegen Cross-Site-Anfragen.
+(lokale Administratoren oder freigegebene Gruppen, siehe [Zugriff auf die Verwaltung](#zugriff-auf-die-verwaltung))
+und schützt schreibende Aufrufe gegen Cross-Site-Anfragen.
 
 ## Aufbau
 
@@ -132,6 +134,13 @@ Das MSI
 Danach steht im Startmenü **Fluctus SMTP for Microsoft 365 – Verwaltung**. Der letzte Installationsschritt öffnet
 die Verwaltung auf Wunsch direkt.
 
+Für die Softwareverteilung lässt sich eine AD-Gruppe gleich mitgeben (siehe
+[Zugriff auf die Verwaltung](#zugriff-auf-die-verwaltung)):
+
+```powershell
+msiexec /i FluSmtpForM365-1.0.2.msi /qn ADMINGROUPS="FIRMA\Relay-Admins"
+```
+
 Solange das MSI nicht signiert ist, warnt Windows SmartScreen beim Doppelklick („Unbekannter Herausgeber“).
 Prüfen Sie dann die Prüfsumme und wählen **Weitere Informationen → Trotzdem ausführen**.
 
@@ -148,8 +157,8 @@ Exchange-RBAC für eine Gruppe.
 
 1. Auf dem Server `http://localhost:9025` öffnen, Reiter **Microsoft 365**. Ist dort ein Hinweis zu sehen, dass
    der Assistent nicht verfügbar ist, fehlt die Client-ID der [Einrichtungs-App](#einrichtungs-app).
-2. Absendergruppe wählen: eine vorhandene E-Mail-aktivierte Sicherheitsgruppe oder eine neue, deren
-   Postfächer Sie gleich eintragen.
+2. Absender wählen: eine vorhandene E-Mail-aktivierte Sicherheitsgruppe, eine neue, deren Postfächer Sie gleich
+   eintragen, oder **Alle Postfächer** (siehe [unten](#alle-postfächer-ohne-gruppe)).
 3. **Bei Microsoft 365 anmelden und einrichten** klicken und mit einem **Globalen Administrator** anmelden.
    Beim ersten Mal fragt Microsoft nach der Zustimmung für die Einrichtungs-App (in offiziellen Paketen die
    der Fluctus IT GmbH, bei eigenen Builds Ihre eigene, siehe [Einrichtungs-App](#einrichtungs-app)).
@@ -161,8 +170,8 @@ Danach richtet das Relay ein und zeigt jeden Schritt an:
 | Anmeldezertifikat | neues Zertifikat mit nicht exportierbarem Schlüssel im Speicher des Dienstkontos |
 | Anwendung in Entra ID | „Fluctus SMTP for Microsoft 365 (SERVER)“, nur mit dem Zertifikat, **ohne API-Berechtigungen** |
 | Unternehmensanwendung | Dienstprinzipal der Anwendung |
-| Absendergruppe | vorhandene Gruppe prüfen oder neue Sicherheitsgruppe mit den Postfächern anlegen |
-| Exchange-RBAC | Verwaltungsbereich nur für die Gruppe, Rolle „Application Mail.Send“ (und bei großen Mails „Application Mail.ReadWrite“) |
+| Absendergruppe | vorhandene Gruppe prüfen oder neue Sicherheitsgruppe mit den Postfächern anlegen (entfällt bei „Alle Postfächer“) |
+| Exchange-RBAC | Verwaltungsbereich nur für die Gruppe (oder ohne Bereich), Rolle „Application Mail.Send“ (und bei großen Mails „Application Mail.ReadWrite“); Rollen eines vorher gewählten anderen Bereichs werden entfernt |
 | Konfiguration | Mandant, Anwendung und Zertifikat eintragen |
 | Einrichtungs-App entfernen | die Einrichtungs-App wieder aus dem Mandanten löschen, ihre Zustimmung erlischt |
 | Prüfung | das Relay meldet sich mit dem Zertifikat an und hat keine tenant-weiten Rechte |
@@ -196,8 +205,8 @@ Das MSI legt das Skript unter `Tools` ab. Mit `-Microsoft365Only` nutzt es die i
     -AllowList 192.168.10.25, 192.168.20.0/24
 ```
 
-Mit `-AllowLargeMessages` vergibt das Skript zusätzlich *Mail.ReadWrite* (ebenfalls nur für die Gruppe) und
-schaltet große Mails ein. Die Höchstgröße stellen Sie in der Verwaltung unter „Zustellung“ ein.
+Mit `-AllowLargeMessages` vergibt das Skript zusätzlich *Mail.ReadWrite* (im selben Bereich wie das Senden) und
+schaltet große Mails ein. Statt `-SenderGroup` gibt `-AllMailboxes` alle Postfächer frei. Die Höchstgröße stellen Sie in der Verwaltung unter „Zustellung“ ein.
 
 Das Skript
 
@@ -213,6 +222,20 @@ Exchange übernimmt RBAC-Änderungen mit Verzögerung. Bis zu einer Stunde nach 
 noch „Zugriff verweigert“ melden. Das Relay wiederholt solche Mails nicht automatisch, Sie können sie in der
 Verwaltung unter „Fehlgeschlagen“ erneut senden.
 
+#### Alle Postfächer (ohne Gruppe)
+
+Mit **Alle Postfächer** (Assistent) bzw. `-AllMailboxes` (Skript) vergibt das Tool die RBAC-Rollen **ohne
+Bereich**. Das Relay darf dann über jedes Postfach im Mandanten senden. Das ist bequem, wenn viele Geräte mit
+unterschiedlichen Absendern arbeiten, heißt aber auch: Jedes freigegebene Gerät könnte im Namen jedes Postfachs
+schreiben, etwa der Geschäftsführung.
+
+Bitte in diesem Fall unter „Einstellungen“ die **erlaubten Absender** eintragen, z. B. `@firma.de` oder einzelne
+Adressen. Die Verwaltung warnt, solange keine Absenderregel gesetzt ist. Mit großen Mails darf das Relay außerdem
+alle Postfächer **lesen und ändern** (*Mail.ReadWrite*). Wer das nicht möchte, bleibt bei einer Gruppe oder
+verzichtet auf große Mails.
+
+Ein Wechsel zurück zu einer Gruppe ist jederzeit möglich: Ein neuer Lauf entfernt die Rollen ohne Bereich wieder.
+
 ### Nach der Einrichtung
 
 1. Verwaltung auf dem Server öffnen: `http://localhost:9025`
@@ -226,6 +249,35 @@ Verwaltung unter „Fehlgeschlagen“ erneut senden.
 Eigene Startparameter, etwa einen anderen Port für die Verwaltung, tragen Sie in
 `%ProgramData%\Fluctus\SmtpForM365\appsettings.local.json` ein, z. B. `{ "Web": { "Port": 9030 } }`.
 Diese Datei bleibt bei Updates erhalten.
+
+### Zugriff auf die Verwaltung
+
+Die Verwaltung öffnen dürfen:
+
+| Wer | Hinweis |
+|---|---|
+| lokale Administratoren | nur mit erhöhten Rechten: Wegen der Benutzerkontensteuerung den Browser „Als Administrator ausführen“ |
+| lokale Gruppe „Fluctus SMTP for Microsoft 365 Admins“ | legt das MSI an, Mitglieder pflegt ein lokaler Administrator |
+| freigegebene Gruppen, z. B. aus dem AD | ausdrücklich eingetragen, siehe unten |
+
+Eine **AD-Gruppe** geben Sie in `appsettings.local.json` frei und starten danach den Dienst neu:
+
+```json
+{ "Web": { "AdminGroups": [ "FIRMA\\Relay-Admins" ] } }
+```
+
+oder bei der Installation mit `ADMINGROUPS="FIRMA\Relay-Admins"` (mehrere durch Semikolon getrennt).
+
+- Einträge immer mit Domäne (`FIRMA\Gruppe`) oder als SID. Ein Name ohne Domäne wird ignoriert, damit nicht
+  versehentlich eine gleichnamige lokale Gruppe oder eine Gruppe aus einer anderen Domäne zählt.
+- Die Freigabe ist bewusst nicht über die Oberfläche änderbar. Die Datei liegt im geschützten Datenverzeichnis,
+  nur Administratoren können sie ändern.
+- Wer Mitglieder einer freigegebenen Gruppe eintragen darf, hat damit Zugriff auf die Verwaltung. Prüfen Sie also
+  in AD die Reiter „Verwaltet von“ und die delegierten Rechte der OU.
+- Neue Mitgliedschaften wirken erst nach einer **neuen Windows-Anmeldung**. Auf einem Terminalserver bitte richtig
+  abmelden, nur Trennen reicht nicht.
+
+Ohne Zugriff zeigt die Verwaltung, welches Konto angemeldet ist, welche Gruppen zählen und ob nur die Erhöhung fehlt.
 
 ## Update
 

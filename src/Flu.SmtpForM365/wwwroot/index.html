@@ -112,21 +112,28 @@
           <div class="kicker">Einrichtung</div>
           <h3>Mit Microsoft 365 verbinden</h3>
           <p>Sie melden sich einmal als Administrator an. Danach richten wir alles ein: die Anwendung in Entra ID ohne
-            API-Berechtigungen, das Anmeldezertifikat, die Absendergruppe und die Rechte über Exchange-RBAC.
+            API-Berechtigungen, das Anmeldezertifikat, auf Wunsch die Absendergruppe und die Rechte über Exchange-RBAC.
             Es entsteht kein Passwort und kein Client-Secret.</p>
           <div id="setup-unavailable" class="banner banner-error" hidden>
             Der Assistent ist nicht eingerichtet: In <code>appsettings.json</code> fehlt die Client-ID der Fluctus-Einrichtungs-App
             (<code>Setup:ClientId</code>). Alternativ richten Sie die Verbindung mit <code>Install-FluSmtpForM365.ps1</code> ein.
           </div>
           <form id="form-setup" novalidate>
-            <div class="segmented" role="radiogroup" aria-label="Absendergruppe">
+            <div class="segmented" role="radiogroup" aria-label="Absender">
               <label><input type="radio" name="groupMode" value="existing" checked><span>Vorhandene Gruppe</span></label>
               <label><input type="radio" name="groupMode" value="new"><span>Neue Gruppe anlegen</span></label>
+              <label><input type="radio" name="groupMode" value="all"><span>Alle Postfächer</span></label>
             </div>
-            <label>E-Mail-Adresse der Absendergruppe
+            <label id="setup-group-address">E-Mail-Adresse der Absendergruppe
               <input type="email" name="groupAddress" autocomplete="off" placeholder="relay-absender@firma.de">
               <small>Nur über Postfächer in dieser Gruppe darf das Relay senden.</small>
             </label>
+            <div id="setup-all-mailboxes" class="banner banner-warning" hidden>
+              <strong>Keine Begrenzung:</strong> Das Relay darf über jedes Postfach im Mandanten senden. Jedes freigegebene
+              Gerät könnte dann z. B. im Namen der Geschäftsführung schreiben. Bitte unter „Einstellungen“ die
+              <strong>erlaubten Absender</strong> eintragen (z. B. <code>@firma.de</code> oder einzelne Adressen).
+              <span id="setup-all-large" hidden>Mit „Große Mails“ darf das Relay außerdem <strong>alle Postfächer lesen und ändern</strong>.</span>
+            </div>
             <div id="setup-new-group" hidden>
               <label>Name der Gruppe<input name="groupName" autocomplete="off" value="Fluctus SMTP Absender"></label>
               <label>Postfächer, eines pro Zeile
@@ -134,7 +141,7 @@
                 <small>Wir legen eine E-Mail-aktivierte Sicherheitsgruppe an. Benutzer können sie nicht selbst ändern.</small>
               </label>
             </div>
-            <label class="switch"><input type="checkbox" name="allowLargeMessages"><span></span>Große Mails erlauben (zusätzlich Mail.ReadWrite, nur für die Gruppe)</label>
+            <label class="switch"><input type="checkbox" name="allowLargeMessages"><span></span>Große Mails erlauben (zusätzlich Mail.ReadWrite, im selben Bereich wie das Senden)</label>
             <label class="switch"><input type="checkbox" name="renewCertificate"><span></span>Neues Anmeldezertifikat erzeugen</label>
             <label class="switch"><input type="checkbox" name="removeSetupApp" checked><span></span>Einrichtungs-App danach aus dem Mandanten entfernen</label>
             <div id="setup-errors" class="banner banner-error" hidden></div>

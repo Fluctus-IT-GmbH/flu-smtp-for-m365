@@ -114,6 +114,7 @@ main { padding: 32px 0 48px; }
 .banner { border-radius: var(--fx-radius); padding: 14px 18px; margin: 16px 0; font-size: 15px; background: var(--fx-hellblau); color: var(--fx-marine); }
 .banner-error { background: rgba(224, 69, 98, .10); color: #9e2139; border: 1px solid rgba(224, 69, 98, .35); }
 .banner-error ul { margin: 6px 0 0; padding-left: 20px; }
+.banner-warning { background: rgba(224, 69, 98, .06); color: #7a1a2c; border: 1px solid rgba(224, 69, 98, .30); font-size: 14px; }
 .banner-info { margin-top: 4px; }
 
 /* Formulare */

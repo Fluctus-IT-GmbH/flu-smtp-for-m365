@@ -36,6 +36,7 @@ public sealed class FakeMicrosoft365 : HttpMessageHandler
     public List<JsonObject> Scopes { get; } = [];
     public List<JsonObject> Assignments { get; } = [];
     public List<string> Cmdlets { get; } = [];
+    private int _assignmentCounter;
 
     public IEnumerable<JsonObject> CmdletCalls(string name) =>
         Calls.Where(c => c.Url.Contains("InvokeCommand"))
@@ -180,10 +181,14 @@ public sealed class FakeMicrosoft365 : HttpMessageHandler
             case "New-ManagementRoleAssignment":
                 Assignments.Add(new JsonObject
                 {
+                    ["Name"] = $"assignment-{++_assignmentCounter}",
                     ["RoleAssignee"] = p["App"]!.GetValue<string>(),
                     ["Role"] = p["Role"]!.GetValue<string>(),
-                    ["CustomResourceScope"] = p["CustomResourceScope"]!.GetValue<string>(),
+                    ["CustomResourceScope"] = p["CustomResourceScope"]?.GetValue<string>(),
                 });
+                break;
+            case "Remove-ManagementRoleAssignment":
+                Assignments.RemoveAll(a => a["Name"]!.GetValue<string>() == p["Identity"]!.GetValue<string>());
                 break;
             default:
                 return Json(HttpStatusCode.BadRequest, new JsonObject
@@ -373,6 +378,63 @@ public class SetupTests
     }
 
     [Fact]
+    public async Task AllMailboxesAssignsRolesWithoutScopeAndNoGroup()
+    {
+        using var h = new SetupHarness();
+        var job = await h.RunAsync(new SetupRequest { AllMailboxes = true });
+
+        Assert.True(job.State == JobState.Succeeded, string.Join("\n", job.Steps.Select(s => $"{s.Key}: {s.State} {s.Detail}")));
+        Assert.Equal(StepState.Skipped, job.Step("group").State);
+        Assert.Equal(StepState.Done, job.Step("rbac").State);
+        Assert.Empty(h.M365.CmdletCalls("Get-DistributionGroup"));
+        Assert.Empty(h.M365.Scopes);
+        var a = Assert.Single(h.M365.Assignments);
+        Assert.Equal("Application Mail.Send", a["Role"]!.GetValue<string>());
+        Assert.Null(a["CustomResourceScope"]);
+        Assert.Null(h.M365.CmdletCalls("New-ManagementRoleAssignment").Single()["CustomResourceScope"]);
+
+        var g = h.Settings.Current.Graph;
+        Assert.True(g.AllMailboxes);
+        Assert.Equal("", g.SenderGroup);
+    }
+
+    [Fact]
+    public async Task AllMailboxesWithLargeMessagesWarns()
+    {
+        using var h = new SetupHarness();
+        var job = await h.RunAsync(new SetupRequest { AllMailboxes = true, AllowLargeMessages = true });
+
+        Assert.Equal(JobState.Succeeded, job.State);
+        Assert.Equal(StepState.Warning, job.Step("rbac").State);
+        Assert.Contains("alle Postfächer lesen und ändern", job.Step("rbac").Detail);
+        Assert.Equal(2, h.M365.Assignments.Count);
+        Assert.All(h.M365.Assignments, a => Assert.Null(a["CustomResourceScope"]));
+    }
+
+    [Fact]
+    public async Task SwitchingBetweenGroupAndAllMailboxesRemovesOldAssignments()
+    {
+        using var h = new SetupHarness();
+        Assert.Equal(JobState.Succeeded, (await h.RunAsync(NewGroup)).State);
+        var scopeName = h.M365.Scopes.Single()["Name"]!.GetValue<string>();
+
+        // Gruppe → alle Postfächer: die begrenzten Rechte fallen weg
+        Assert.Equal(JobState.Succeeded, (await h.RunAsync(new SetupRequest { AllMailboxes = true })).State);
+        Assert.Equal(2, h.M365.Assignments.Count);
+        Assert.All(h.M365.Assignments, a => Assert.Null(a["CustomResourceScope"]));
+        Assert.False(h.Settings.Current.Graph.SenderGroup.Length > 0);
+
+        // Alle Postfächer → Gruppe: die unbegrenzten Rechte müssen weg, sonst gälten sie weiter
+        var back = await h.RunAsync(NewGroup with { CreateGroup = false, Members = [] });
+        Assert.Equal(JobState.Succeeded, back.State);
+        Assert.Contains("Entfernt:", back.Step("rbac").Detail);
+        Assert.Equal(2, h.M365.Assignments.Count);
+        Assert.All(h.M365.Assignments, a => Assert.Equal(scopeName, a["CustomResourceScope"]!.GetValue<string>()));
+        Assert.False(h.Settings.Current.Graph.AllMailboxes);
+        Assert.Equal("relay-absender@firma.de", h.Settings.Current.Graph.SenderGroup);
+    }
+
+    [Fact]
     public async Task SecondRunChangesNothing()
     {
         using var h = new SetupHarness();
@@ -474,6 +536,10 @@ public class SetupTests
         var errors = SetupService.Validate(new SetupRequest { GroupAddress = address, CreateGroup = create, GroupName = name, Members = create ? ["a@firma.de"] : [] });
         Assert.Contains(errors, e => e.Contains(expected));
     }
+
+    [Fact]
+    public void AllMailboxesNeedsNoGroup() =>
+        Assert.Empty(SetupService.Validate(new SetupRequest { AllMailboxes = true }));
 
     [Fact]
     public void SignInErrorsAreTranslated()

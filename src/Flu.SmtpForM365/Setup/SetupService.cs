@@ -72,6 +72,7 @@ public sealed class SetupService : IDisposable
     public static List<string> Validate(SetupRequest r)
     {
         var errors = new List<string>();
+        if (r.AllMailboxes) return errors;
         if (!IsPlainAddress(r.GroupAddress))
             errors.Add("Bitte die E-Mail-Adresse der Absendergruppe angeben.");
         if (r.CreateGroup && string.IsNullOrWhiteSpace(r.GroupName))
@@ -300,50 +301,10 @@ public sealed class SetupService : IDisposable
 
             // 4. Gruppe
             current = "group";
-            Running(job, current);
-            var groupFilter = new JsonObject { ["Filter"] = $"PrimarySmtpAddress -eq '{r.GroupAddress}'" };
-            var group = (await exo.InvokeAsync("Get-DistributionGroup", groupFilter, ct)).FirstOrDefault();
-            var groupWarning = "";
-            if (group is null)
-            {
-                if (!r.CreateGroup)
-                    throw new SetupException($"Die Gruppe {r.GroupAddress} gibt es in Exchange Online nicht. Bitte „Neue Gruppe anlegen“ wählen oder die Adresse prüfen.");
-                group = (await exo.InvokeAsync("New-DistributionGroup", new JsonObject
-                {
-                    ["Name"] = r.GroupName,
-                    ["DisplayName"] = r.GroupName,
-                    ["PrimarySmtpAddress"] = r.GroupAddress,
-                    ["Type"] = "Security",
-                    ["Members"] = new JsonArray(r.Members.Select(m => (JsonNode)JsonValue.Create(m)!).ToArray()),
-                    ["Notes"] = "Postfächer, über die Fluctus SMTP for Microsoft 365 senden darf (Exchange-RBAC).",
-                }, ct)).FirstOrDefault() ?? throw new SetupException("Exchange hat die neue Gruppe nicht zurückgegeben.");
-                Done(job, current, $"Sicherheitsgruppe „{r.GroupName}“ ({r.GroupAddress}) mit {r.Members.Count} Postfächern angelegt.");
-            }
-            else
-            {
-                var added = 0;
-                if (r.Members.Count > 0)
-                {
-                    var existing = (await exo.InvokeAsync("Get-DistributionGroupMember", new JsonObject { ["Identity"] = r.GroupAddress, ["ResultSize"] = "Unlimited" }, ct))
-                        .Select(m => SetupHttp.Str(m["PrimarySmtpAddress"]) ?? "")
-                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    foreach (var member in r.Members.Where(m => !existing.Contains(m)))
-                    {
-                        await exo.InvokeAsync("Add-DistributionGroupMember", new JsonObject
-                        {
-                            ["Identity"] = r.GroupAddress,
-                            ["Member"] = member,
-                            ["BypassSecurityGroupManagerCheck"] = true,
-                        }, ct);
-                        added++;
-                    }
-                }
-                if (SetupHttp.Str(group["RecipientTypeDetails"]) is { } type && type != "MailUniversalSecurityGroup")
-                    groupWarning = $" Hinweis: Das ist keine E-Mail-aktivierte Sicherheitsgruppe ({type}). Empfohlen ist eine Sicherheitsgruppe, weil Verteilerlisten oft von Benutzern selbst gepflegt werden.";
-                var text = $"„{SetupHttp.Str(group["DisplayName"])}“ ({r.GroupAddress}) wird verwendet." + (added > 0 ? $" {added} Postfächer hinzugefügt." : "") + groupWarning;
-                if (groupWarning.Length > 0) Warn(job, current, text); else Done(job, current, text);
-            }
-            var groupDn = SetupHttp.Str(group["DistinguishedName"]) ?? throw new SetupException("Exchange hat keinen DistinguishedName für die Gruppe geliefert.");
+            string? groupDn = null;
+            if (r.AllMailboxes)
+                Skip(job, current, "Keine Begrenzung gewählt: Das Relay darf über alle Postfächer senden.");
+            else groupDn = await EnsureGroupAsync(job, exo, r, ct);
 
             // 5. Exchange-RBAC
             current = "rbac";
@@ -358,13 +319,19 @@ public sealed class SetupService : IDisposable
             }, ct), ex => ex is SetupException, ct)).FirstOrDefault();
             var spIdentity = SetupHttp.Str(exoSp?["Identity"]) ?? SetupHttp.Str(exoSp?["ObjectId"]) ?? spId;
 
-            var recipientFilter = $"MemberOfGroup -eq '{groupDn}'";
-            var scope = (await exo.InvokeAsync("Get-ManagementScope", null, ct))
-                .FirstOrDefault(x => string.Equals(SetupHttp.Str(x["Name"]), scopeName, StringComparison.OrdinalIgnoreCase));
-            if (scope is null)
-                await exo.InvokeAsync("New-ManagementScope", new JsonObject { ["Name"] = scopeName, ["RecipientRestrictionFilter"] = recipientFilter }, ct);
-            else if (SetupHttp.Str(scope["RecipientFilter"]) != recipientFilter)
-                await exo.InvokeAsync("Set-ManagementScope", new JsonObject { ["Identity"] = scopeName, ["RecipientRestrictionFilter"] = recipientFilter }, ct);
+            // Bereich: nur Mitglieder der Gruppe, oder keiner (alle Postfächer).
+            string? targetScope = null;
+            if (groupDn is not null)
+            {
+                var recipientFilter = $"MemberOfGroup -eq '{groupDn}'";
+                var scope = (await exo.InvokeAsync("Get-ManagementScope", null, ct))
+                    .FirstOrDefault(x => string.Equals(SetupHttp.Str(x["Name"]), scopeName, StringComparison.OrdinalIgnoreCase));
+                if (scope is null)
+                    await exo.InvokeAsync("New-ManagementScope", new JsonObject { ["Name"] = scopeName, ["RecipientRestrictionFilter"] = recipientFilter }, ct);
+                else if (SetupHttp.Str(scope["RecipientFilter"]) != recipientFilter)
+                    await exo.InvokeAsync("Set-ManagementScope", new JsonObject { ["Identity"] = scopeName, ["RecipientRestrictionFilter"] = recipientFilter }, ct);
+                targetScope = scopeName;
+            }
 
             var large = r.AllowLargeMessages || before.Delivery.LargeMessagesEnabled;
             var roles = large ? new[] { MailSendRole, MailReadWriteRole } : [MailSendRole];
@@ -372,20 +339,35 @@ public sealed class SetupService : IDisposable
             var granted = new List<string>();
             foreach (var role in roles)
             {
-                var has = assigned.Any(a => SetupHttp.Str(a["Role"]) == role && SetupHttp.Str(a["CustomResourceScope"]) == scopeName);
-                if (has) continue;
-                await exo.InvokeAsync("New-ManagementRoleAssignment", new JsonObject
-                {
-                    ["App"] = spIdentity,
-                    ["Role"] = role,
-                    ["CustomResourceScope"] = scopeName,
-                }, ct);
+                if (assigned.Any(a => SetupHttp.Str(a["Role"]) == role && SameScope(a, targetScope))) continue;
+                var assignment = new JsonObject { ["App"] = spIdentity, ["Role"] = role };
+                if (targetScope is not null) assignment["CustomResourceScope"] = targetScope;
+                await exo.InvokeAsync("New-ManagementRoleAssignment", assignment, ct);
                 granted.Add(role);
             }
-            var extras = assigned.Where(a => !roles.Contains(SetupHttp.Str(a["Role"]))).Select(a => $"{SetupHttp.Str(a["Role"])} ({SetupHttp.Str(a["CustomResourceScope"]) ?? "ohne Bereich"})").ToList();
-            var rbacText = $"Verwaltungsbereich „{scopeName}“: nur Mitglieder der Gruppe. Rollen: {string.Join(", ", roles)}" +
-                           (granted.Count > 0 ? $" (neu: {string.Join(", ", granted)})." : " (bereits vergeben).");
+
+            // Beim Wechsel zwischen Gruppe und allen Postfächern die Rechte mit dem alten Bereich entfernen,
+            // sonst gälten sie weiter (z. B. alle Postfächer, obwohl jetzt eine Gruppe gewählt ist).
+            var removedAssignments = new List<JsonNode>();
+            foreach (var a in assigned.Where(a => SetupHttp.Str(a["Role"]) is MailSendRole or MailReadWriteRole && !SameScope(a, targetScope)))
+            {
+                var identity = SetupHttp.Str(a["Name"]) ?? SetupHttp.Str(a["Identity"]);
+                if (identity is null) continue;
+                await exo.InvokeAsync("Remove-ManagementRoleAssignment", new JsonObject { ["Identity"] = identity, ["Confirm"] = false }, ct);
+                removedAssignments.Add(a);
+            }
+
+            var extras = assigned.Where(a => !removedAssignments.Contains(a) && !roles.Contains(SetupHttp.Str(a["Role"])))
+                .Select(a => $"{SetupHttp.Str(a["Role"])} ({ScopeText(SetupHttp.Str(a["CustomResourceScope"]))})").ToList();
+            var rbacText = (targetScope is null
+                               ? "Ohne Bereich: Das Relay darf über alle Postfächer senden" + (large ? " und alle Postfächer lesen und ändern (für große Mails)" : "") + "."
+                               : $"Verwaltungsbereich „{scopeName}“: nur Mitglieder der Gruppe.") +
+                           $" Rollen: {string.Join(", ", roles)}" +
+                           (granted.Count > 0 ? $" (neu: {string.Join(", ", granted)})." : " (bereits vergeben).") +
+                           (removedAssignments.Count > 0 ? $" Entfernt: {string.Join(", ", removedAssignments.Select(a => $"{SetupHttp.Str(a["Role"])} ({ScopeText(SetupHttp.Str(a["CustomResourceScope"]))})"))}." : "") +
+                           (targetScope is null ? " Tipp: Unter „Einstellungen“ erlaubte Absender eintragen (z. B. @firma.de)." : "");
             if (extras.Count > 0) Warn(job, current, rbacText + $" Weitere Rollen gefunden: {string.Join(", ", extras)}. Bitte prüfen, ob sie nötig sind.");
+            else if (targetScope is null && large) Warn(job, current, rbacText);
             else Done(job, current, rbacText);
 
             // 6. Konfiguration
@@ -399,7 +381,8 @@ public sealed class SetupService : IDisposable
                     TenantId = s.TenantId,
                     ClientId = appId,
                     CertificateThumbprint = cert.Thumbprint,
-                    SenderGroup = r.GroupAddress,
+                    SenderGroup = r.AllMailboxes ? "" : r.GroupAddress,
+                    AllMailboxes = r.AllMailboxes,
                 },
                 Delivery = r.AllowLargeMessages ? latest.Delivery with { LargeMessagesEnabled = true } : latest.Delivery,
             });
@@ -466,7 +449,7 @@ public sealed class SetupService : IDisposable
                 job.State = JobState.Succeeded;
                 job.Message = "Die Verbindung zu Microsoft 365 ist eingerichtet.";
             }
-            _logger.LogInformation("Einrichtung abgeschlossen: Mandant {Tenant}, Anwendung {App}, Gruppe {Group}.", s.TenantId, appId, r.GroupAddress);
+            _logger.LogInformation("Einrichtung abgeschlossen: Mandant {Tenant}, Anwendung {App}, Absender {Group}.", s.TenantId, appId, r.AllMailboxes ? "alle Postfächer" : r.GroupAddress);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -483,6 +466,65 @@ public sealed class SetupService : IDisposable
     }
 
     // ------------------------------------------------------------------ Hilfen
+
+    /// <summary>Absendergruppe prüfen oder anlegen, Postfächer ergänzen. Liefert den DistinguishedName für den RBAC-Bereich.</summary>
+    private async Task<string> EnsureGroupAsync(SetupJob job, ExchangeAdminClient exo, SetupRequest r, CancellationToken ct)
+    {
+        const string current = "group";
+        Running(job, current);
+        var groupFilter = new JsonObject { ["Filter"] = $"PrimarySmtpAddress -eq '{r.GroupAddress}'" };
+        var group = (await exo.InvokeAsync("Get-DistributionGroup", groupFilter, ct)).FirstOrDefault();
+        var groupWarning = "";
+        if (group is null)
+        {
+            if (!r.CreateGroup)
+                throw new SetupException($"Die Gruppe {r.GroupAddress} gibt es in Exchange Online nicht. Bitte „Neue Gruppe anlegen“ wählen oder die Adresse prüfen.");
+            group = (await exo.InvokeAsync("New-DistributionGroup", new JsonObject
+            {
+                ["Name"] = r.GroupName,
+                ["DisplayName"] = r.GroupName,
+                ["PrimarySmtpAddress"] = r.GroupAddress,
+                ["Type"] = "Security",
+                ["Members"] = new JsonArray(r.Members.Select(m => (JsonNode)JsonValue.Create(m)!).ToArray()),
+                ["Notes"] = "Postfächer, über die Fluctus SMTP for Microsoft 365 senden darf (Exchange-RBAC).",
+            }, ct)).FirstOrDefault() ?? throw new SetupException("Exchange hat die neue Gruppe nicht zurückgegeben.");
+            Done(job, current, $"Sicherheitsgruppe „{r.GroupName}“ ({r.GroupAddress}) mit {r.Members.Count} Postfächern angelegt.");
+        }
+        else
+        {
+            var added = 0;
+            if (r.Members.Count > 0)
+            {
+                var existing = (await exo.InvokeAsync("Get-DistributionGroupMember", new JsonObject { ["Identity"] = r.GroupAddress, ["ResultSize"] = "Unlimited" }, ct))
+                    .Select(m => SetupHttp.Str(m["PrimarySmtpAddress"]) ?? "")
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var member in r.Members.Where(m => !existing.Contains(m)))
+                {
+                    await exo.InvokeAsync("Add-DistributionGroupMember", new JsonObject
+                    {
+                        ["Identity"] = r.GroupAddress,
+                        ["Member"] = member,
+                        ["BypassSecurityGroupManagerCheck"] = true,
+                    }, ct);
+                    added++;
+                }
+            }
+            if (SetupHttp.Str(group["RecipientTypeDetails"]) is { } type && type != "MailUniversalSecurityGroup")
+                groupWarning = $" Hinweis: Das ist keine E-Mail-aktivierte Sicherheitsgruppe ({type}). Empfohlen ist eine Sicherheitsgruppe, weil Verteilerlisten oft von Benutzern selbst gepflegt werden.";
+            var text = $"„{SetupHttp.Str(group["DisplayName"])}“ ({r.GroupAddress}) wird verwendet." + (added > 0 ? $" {added} Postfächer hinzugefügt." : "") + groupWarning;
+            if (groupWarning.Length > 0) Warn(job, current, text); else Done(job, current, text);
+        }
+        return SetupHttp.Str(group["DistinguishedName"]) ?? throw new SetupException("Exchange hat keinen DistinguishedName für die Gruppe geliefert.");
+    }
+
+    private static bool SameScope(JsonNode a, string? targetScope)
+    {
+        var scope = SetupHttp.Str(a["CustomResourceScope"]);
+        return string.IsNullOrEmpty(targetScope) ? string.IsNullOrEmpty(scope) : string.Equals(scope, targetScope, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ScopeText(string? scope) => string.IsNullOrEmpty(scope) ? "alle Postfächer" : scope;
+
 
     private string SignInScope => "openid profile offline_access " + new Uri(new Uri(_settings.Current.Graph.GraphBaseUrl), "/.default");
 

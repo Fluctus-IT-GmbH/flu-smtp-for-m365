@@ -119,9 +119,9 @@ Check 'Verwaltung ohne Anmeldung gesperrt (401)' { (Get-WebStatus 9025) -eq 401 
 Check 'Verwaltung mit Windows-Anmeldung als Administrator (200)' { (Get-WebStatus 9025 -UseDefaultCredentials) -eq 200 }
 
 # ------------------------------------------------------------------ Update
-Write-Host "`n▸ Update auf $UpgradeMsi (eigener Web-Port in appsettings.local.json)"
+Write-Host "`n▸ Update auf $UpgradeMsi (eigener Web-Port in appsettings.local.json, ADMINGROUPS)"
 Set-Content -Path (Join-Path $DataDir 'appsettings.local.json') -Value '{ "Web": { "Port": 9026 } }' -Encoding UTF8
-Invoke-Msi "/i `"$UpgradeMsi`"" 'upgrade.log'
+Invoke-Msi "/i `"$UpgradeMsi`" ADMINGROUPS=S-1-5-32-545" 'upgrade.log'
 
 Check 'Dienst läuft nach Update' { Wait-Service 'Running' }
 Check 'Nur eine Version installiert' {
@@ -129,6 +129,10 @@ Check 'Nur eine Version installiert' {
         Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Fluctus SMTP for Microsoft 365' }).Count -eq 1
 }
 Check 'Eigener Web-Port bleibt erhalten (9026)' { Wait-Web 9026 }
+Check 'ADMINGROUPS in appsettings.local.json eingetragen, übrige Werte bleiben' {
+    $local = Get-Content (Join-Path $DataDir 'appsettings.local.json') -Raw | ConvertFrom-Json
+    $local.Web.Port -eq 9026 -and @($local.Web.AdminGroups) -contains 'S-1-5-32-545'
+}
 Check 'Lokale Gruppe bleibt beim Update' { [bool](Get-LocalGroup -Name $AdminGroup -ErrorAction SilentlyContinue) }
 Check 'Firewall-Regel bleibt beim Update' { [bool](Get-NetFirewallRule -DisplayName $FirewallRule -ErrorAction SilentlyContinue) }
 

@@ -51,6 +51,12 @@ public sealed record GraphSettings
     /// </summary>
     public string SenderGroup { get; init; } = "";
 
+    /// <summary>
+    /// Nur zur Information: Die Exchange-RBAC-Rechte gelten ohne Bereich für alle Postfächer
+    /// (keine Absendergruppe). Eingrenzen lässt sich dann über Delivery.AllowedSenders.
+    /// </summary>
+    public bool AllMailboxes { get; init; }
+
     public bool IsConfigured =>
         !string.IsNullOrWhiteSpace(TenantId) &&
         !string.IsNullOrWhiteSpace(ClientId) &&

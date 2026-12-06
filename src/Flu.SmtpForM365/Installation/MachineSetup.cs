@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Flu.SmtpForM365.Configuration;
 using Flu.SmtpForM365.Web;
 
@@ -16,21 +18,27 @@ public static class MachineSetup
     public const string ServiceName = "FluSmtpForM365";
     public const string ServiceAccount = @"NT SERVICE\" + ServiceName;
     public const string FirewallRuleName = "Fluctus SMTP for Microsoft 365 (SMTP)";
+    private const string AdminGroupsArgument = "--admin-groups=";
 
-    /// <summary>Führt den Befehl aus, wenn die Argumente einer sind. Gibt sonst false zurück.</summary>
+    /// <summary>
+    /// Führt den Befehl aus: <c>--install [--admin-groups=FIRMA\Gruppe;…]</c> oder <c>--uninstall</c>.
+    /// Gibt bei anderen Argumenten false zurück (normaler Start).
+    /// </summary>
     public static bool TryRun(string[] args, out int exitCode)
     {
         exitCode = 0;
-        if (args.Length != 1) return false;
-        switch (args[0])
+        switch (args)
         {
-            case "--install": exitCode = Install(Console.Out); return true;
-            case "--uninstall": exitCode = Uninstall(Console.Out); return true;
+            case ["--install"]: exitCode = Install(Console.Out, null); return true;
+            case ["--install", var a] when a.StartsWith(AdminGroupsArgument, StringComparison.Ordinal):
+                exitCode = Install(Console.Out, a[AdminGroupsArgument.Length..]); return true;
+            case ["--uninstall"]: exitCode = Uninstall(Console.Out); return true;
             default: return false;
         }
     }
 
-    public static int Install(TextWriter log)
+    /// <param name="adminGroups">MSI-Eigenschaft ADMINGROUPS: Gruppen durch Semikolon getrennt. Leer = unverändert lassen.</param>
+    public static int Install(TextWriter log, string? adminGroups)
     {
         try
         {
@@ -54,6 +62,13 @@ public static class MachineSetup
                 "Darf die Verwaltung von Fluctus SMTP for Microsoft 365 öffnen (http://localhost:9025).");
             log.WriteLine(group ? "Lokale Gruppe angelegt." : "Lokale Gruppe vorhanden.");
 
+            var groups = SplitGroups(adminGroups);
+            if (groups.Count > 0)
+            {
+                WriteAdminGroups(Path.Combine(dataDir, "appsettings.local.json"), groups);
+                log.WriteLine($"Verwaltung zusätzlich freigegeben für: {string.Join(", ", groups)}.");
+            }
+
             var exe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Flu.SmtpForM365.exe");
             Run(log, "netsh.exe", $"advfirewall firewall delete rule name=\"{FirewallRuleName}\"", ignoreExitCode: true);
             Run(log, "netsh.exe", $"advfirewall firewall add rule name=\"{FirewallRuleName}\" dir=in action=allow " +
@@ -67,6 +82,25 @@ public static class MachineSetup
             log.WriteLine("Fehler: " + ex.Message);
             return 1;
         }
+    }
+
+    internal static List<string> SplitGroups(string? value) =>
+        (value ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>Trägt Web:AdminGroups in appsettings.local.json ein; andere Werte der Datei bleiben erhalten.</summary>
+    internal static void WriteAdminGroups(string file, IReadOnlyList<string> groups)
+    {
+        foreach (var g in groups)
+            if (!g.Contains('\\') && !g.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"ADMINGROUPS: „{g}“ bitte als DOMÄNE\\Gruppe oder als SID angeben.");
+
+        var root = File.Exists(file)
+            ? JsonNode.Parse(File.ReadAllText(file), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject ?? new JsonObject()
+            : new JsonObject();
+        if (root["Web"] is not JsonObject web) root["Web"] = web = new JsonObject();
+        web["AdminGroups"] = new JsonArray(groups.Select(g => (JsonNode)JsonValue.Create(g)!).ToArray());
+        File.WriteAllText(file, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
     /// <summary>Entfernt Gruppe, Ereignisquelle und Firewall-Regel. Konfiguration und Warteschlange bleiben.</summary>
