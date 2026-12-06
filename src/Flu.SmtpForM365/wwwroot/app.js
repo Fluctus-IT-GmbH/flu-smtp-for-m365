@@ -15,6 +15,7 @@ async function api(path, options = {}) {
     opts.body = JSON.stringify(opts.body);
   }
   const res = await fetch(path, opts);
+  if (res.ok && options.onResponse) options.onResponse(res);
   if (res.status === 401) throw new Error('Nicht angemeldet. Bitte die Seite neu laden und mit einem Windows-Konto anmelden.');
   if (res.status === 403) throw new Error(await accessMessage());
   const text = await res.text();
@@ -95,7 +96,8 @@ function activateTab(name) {
   history.replaceState(null, '', '#' + name);
   if (name === 'warteschlange') loadQueue();
   if (name === 'protokoll') loadLog(true);
-  if (name === 'einstellungen' && !state.settings) loadSettings();
+  // Ohne ungespeicherte Eingaben immer den aktuellen Stand zeigen (der Assistent kann ihn geändert haben).
+  if (name === 'einstellungen' && (!state.settings || !state.settingsDirty)) loadSettings();
   if (name === 'm365') loadSetup();
 }
 
@@ -244,8 +246,10 @@ function updateDependentFields() {
 
 async function loadSettings() {
   try {
-    state.settings = await api('/api/settings');
+    state.settings = await api('/api/settings', { onResponse: r => (state.settingsEtag = r.headers.get('ETag')) });
     fillSettings(state.settings);
+    state.settingsDirty = false;
+    $('#settings-errors').hidden = true;
   } catch (e) {
     showGlobalError(e.message);
   }
@@ -258,15 +262,22 @@ async function saveSettings(form) {
   btn.disabled = true;
   saved.hidden = true;
   try {
-    state.settings = await api('/api/settings', { method: 'PUT', body: readSettings() });
+    state.settings = await api('/api/settings', {
+      method: 'PUT', body: readSettings(), headers: { 'If-Match': state.settingsEtag || '' },
+      onResponse: r => (state.settingsEtag = r.headers.get('ETag')),
+    });
     fillSettings(state.settings);
+    state.settingsDirty = false;
     errBox.hidden = true;
     saved.hidden = false;
     setTimeout(() => (saved.hidden = true), 4000);
     loadStatus();
   } catch (e) {
     const errors = e.data && e.data.errors ? e.data.errors : [e.message];
-    errBox.replaceChildren(el('strong', {}, 'Bitte prüfen:'), el('ul', {}, ...errors.map(x => el('li', {}, x))));
+    const reload = el('button', { type: 'button', class: 'btn btn-secondary' }, 'Neu laden');
+    reload.addEventListener('click', () => loadSettings());
+    errBox.replaceChildren(el('strong', {}, e.data && e.data.conflict ? 'Nicht gespeichert:' : 'Bitte prüfen:'),
+      el('ul', {}, ...errors.map(x => el('li', {}, x))), ...(e.data && e.data.conflict ? [reload] : []));
     errBox.hidden = false;
     errBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
   } finally {
@@ -394,7 +405,10 @@ async function loadSetup() {
     msg.hidden = !job.message;
     msg.className = 'banner' + (job.state === 'Failed' ? ' banner-error' : '');
     msg.textContent = job.message || '';
-    if (state.lastJobState === 'Running' && job.state !== 'Running') loadStatus();
+    if (state.lastJobState === 'Running' && job.state !== 'Running') {
+      loadStatus();
+      if (!state.settingsDirty) loadSettings();
+    }
     state.lastJobState = job.state;
   } catch (e) {
     showGlobalError(e.message);
@@ -525,6 +539,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#form-test-mail').addEventListener('submit', e => { e.preventDefault(); sendTestMail(e.currentTarget); });
   $('#form-settings').addEventListener('submit', e => { e.preventDefault(); saveSettings(e.currentTarget); });
   $('#form-settings').addEventListener('change', updateDependentFields);
+  $('#form-settings').addEventListener('input', () => (state.settingsDirty = true));
   $('#btn-settings-reset').addEventListener('click', () => { $('#settings-errors').hidden = true; loadSettings(); });
   $('#log-only-problems').addEventListener('change', () => loadLog(true));
   $('#form-setup').addEventListener('submit', e => { e.preventDefault(); startSetup(e.currentTarget); });
