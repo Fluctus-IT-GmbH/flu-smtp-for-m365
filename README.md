@@ -300,6 +300,22 @@ Das MSI ersetzt die alte Version.
 Konfiguration und Warteschlange bleiben erhalten. Mails, die während des kurzen Neustarts ankommen, puffern die
 Geräte selbst und senden sie erneut.
 
+## Protokolle und Aufbewahrung
+
+Das Relay schreibt jeden Tag eine Datei `logs\relay-JJJJMMTT.log` im Datenverzeichnis. Warnungen und Fehler stehen
+zusätzlich in der Windows-Ereignisanzeige (Anwendung, Quelle „FluSmtpForM365“).
+
+Alte Dateien löscht das Relay selbst, alle sechs Stunden und sofort nach dem Speichern eines kürzeren Zeitraums.
+Einstellbar unter **Einstellungen → Aufbewahrung**:
+
+| Was | Standard | Bereich |
+|---|---|---|
+| Protokolldateien | 30 Tage | 1–3650 Tage |
+| Fehlgeschlagene Mails | 14 Tage | 1–365 Tage |
+
+In `config.json` stehen die Werte unter `logs.retentionDays` und `delivery.failedRetentionDays`. Die
+Ereignisanzeige verwaltet Windows selbst.
+
 ## Zertifikat erneuern
 
 Das Anmeldezertifikat gilt zwei Jahre. Die Verwaltung warnt 30 Tage vorher, auf Wunsch auch per Mail.

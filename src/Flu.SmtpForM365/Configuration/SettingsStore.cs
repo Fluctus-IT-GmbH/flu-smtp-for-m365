@@ -101,6 +101,7 @@ public sealed class SettingsStore
 
     internal static RelaySettings Normalize(RelaySettings s) => s with
     {
+        Logs = s.Logs ?? new LogSettings(),
         Smtp = s.Smtp with
         {
             AllowList = s.Smtp.AllowList.Select(x => x.Trim()).Where(x => x.Length > 0).Distinct().ToList(),
@@ -168,6 +169,8 @@ public sealed class SettingsStore
             errors.Add("Parallele Zustellungen müssen zwischen 1 und 16 liegen.");
         if (s.Delivery.FailedRetentionDays is < 1 or > 365)
             errors.Add("Aufbewahrung fehlgeschlagener Mails muss zwischen 1 und 365 Tagen liegen.");
+        if (s.Logs is null || s.Logs.RetentionDays is < 1 or > 3650)
+            errors.Add("Aufbewahrung der Protokolle muss zwischen 1 und 3650 Tagen liegen.");
         foreach (var a in s.Delivery.AllowedSenders.Where(a => !string.IsNullOrWhiteSpace(a)))
             if (!a.Trim().Contains('@'))
                 errors.Add($"Erlaubter Absender „{a}“: bitte Adresse (name@firma.de) oder Domain (@firma.de) angeben.");
