@@ -129,6 +129,9 @@ Das MSI
 - legt eine Firewall-Regel für eingehendes SMTP an. Welche Geräte tatsächlich einliefern dürfen, bestimmt die
   IP-Freigabe in der Verwaltung.
 
+Danach steht im Startmenü **Fluctus SMTP for Microsoft 365 – Verwaltung**. Der letzte Installationsschritt öffnet
+die Verwaltung auf Wunsch direkt.
+
 Solange das MSI nicht signiert ist, warnt Windows SmartScreen beim Doppelklick („Unbekannter Herausgeber“).
 Prüfen Sie dann die Prüfsumme und wählen **Weitere Informationen → Trotzdem ausführen**.
 
@@ -255,37 +258,46 @@ Die entfernt bei Bedarf `Uninstall-FluSmtpForM365.ps1 -RemoveData -RemoveMicroso
 
 ## Einrichtungs-App
 
-Der Assistent braucht eine mandantenfähige Einrichtungs-App. Ist in einem Release die App der Fluctus IT GmbH
-eingetragen, steht das in den Release-Notizen. Sonst registrieren Sie einmal eine eigene App in Ihrem Mandanten.
-Sie gilt dann für alle Mandanten, die Sie damit einrichten. Ohne Client-ID ist der Assistent aus, die Einrichtung
-geht dann mit dem PowerShell-Skript.
+Der Assistent meldet sich über eine mandantenfähige **Einrichtungs-App** bei Microsoft an. Sie wird **einmal beim
+Herausgeber** registriert und funktioniert danach in jedem Mandanten. Kunden registrieren nichts: Sie melden sich
+im Assistenten an, stimmen einmal zu, und das Tool richtet alles ein. Am Ende entfernt der Assistent die App
+wieder aus dem Kundenmandanten.
 
-1. Entra ID → App-Registrierungen → **Neue Registrierung**
-   - Name: z. B. `SMTP for Microsoft 365 – Einrichtung`
-   - Unterstützte Kontotypen: **Konten in einem beliebigen Organisationsverzeichnis** (mehrinstanzenfähig)
-   - Umleitungs-URI: Plattform **Öffentlicher Client/nativ (mobil und Desktop)**, `http://localhost/setup/callback`
-2. Unter **Authentifizierung** zusätzlich `http://127.0.0.1/setup/callback` eintragen. Bei diesen
-   Loopback-Adressen ignoriert Microsoft den Port, deshalb funktioniert jeder Verwaltungsport.
-3. Unter **API-Berechtigungen** nur **delegierte** Berechtigungen eintragen:
-   - Microsoft Graph: `User.Read`, `Application.ReadWrite.All`
-   - Office 365 Exchange Online: `Exchange.Manage`
-4. Kein Geheimnis, kein Zertifikat, keine Anwendungsberechtigungen.
-5. Empfohlen: **Herausgeberüberprüfung** über das Microsoft-Partnerkonto. Dann zeigt die Zustimmungsseite
-   Ihren Firmennamen als verifizierten Herausgeber.
-6. Die Anwendungs-ID (Client-ID) beim Bauen mitgeben:
+Die App ist ein öffentlicher Client ohne Geheimnis und hat nur delegierte Rechte: Microsoft Graph `User.Read` und
+`Application.ReadWrite.All`, Exchange Online `Exchange.Manage`. Sie kann also nur, was der angemeldete
+Administrator darf, und nur, solange er angemeldet ist.
 
-   ```powershell
-   .\build.ps1 -SigningThumbprint <Fingerabdruck> -SetupClientId <Client-ID>
-   ```
+**Registrieren (einmalig, ein Befehl):** Das Skript legt die App mit allen Einstellungen an und trägt die
+Client-ID als GitHub-Variable `SETUP_CLIENT_ID` ein. Ab dem nächsten Release ist der Assistent in jedem MSI aktiv.
 
-   Für ein installiertes MSI tragen Sie die Client-ID in `%ProgramData%\Fluctus\SmtpForM365\appsettings.local.json`
-   ein und starten den Dienst neu:
+```powershell
+.\tools\Register-SetupApp.ps1 -GitHubRepository SvenBalje/flu-smtp-for-m365
+```
 
-   ```json
-   { "Setup": { "ClientId": "00000000-0000-0000-0000-000000000000" } }
-   ```
+Es braucht das Modul `Microsoft.Graph.Authentication` und ein Konto mit der Rolle *Anwendungsadministrator*.
+Empfohlen ist danach die **Herausgeberüberprüfung** in Entra ID (Branding & Eigenschaften): Dann zeigt die
+Zustimmungsseite den Herausgeber als verifiziert.
 
-   In GitHub Actions setzt die Repository-Variable `SETUP_CLIENT_ID` die Client-ID für alle gebauten MSI-Pakete.
+Wer selbst baut, kann mit demselben Skript eine eigene Einrichtungs-App anlegen. Für ein bereits installiertes MSI
+tragen Sie die Client-ID in `%ProgramData%\Fluctus\SmtpForM365\appsettings.local.json` ein und starten den Dienst
+neu: `{ "Setup": { "ClientId": "<Client-ID>" } }`.
+
+## Sicherheitsupdates
+
+Das Repository prüft sich selbst auf bekannte Sicherheitslücken und schließt sie automatisch:
+
+| Was | Wie |
+|---|---|
+| Lücken in Paketen | Jeder Build prüft alle direkten und indirekten NuGet-Pakete gegen die GitHub Advisory Database (NuGet Audit) und schlägt bei mittlerer oder höherer Schwere fehl. |
+| Korrektur | Dependabot erstellt bei einer neuen Lücke sofort einen Pull Request, sonst täglich für Paket-Updates und wöchentlich für GitHub Actions. |
+| Übernahme | Sicherheits-, Patch- und Minor-Updates werden automatisch übernommen, sobald Tests, MSI-Build und Testinstallation grün sind. |
+| Veröffentlichung | Täglich prüft ein Workflow, ob es seit dem letzten Release Paket-Updates oder eine neue .NET-Laufzeit gibt, und veröffentlicht dann automatisch ein geprüftes Patch-Release. |
+| Code | CodeQL prüft den Quellcode und die Workflows bei jeder Änderung. |
+| Geheimnisse | Secret Scanning mit Push-Schutz verhindert, dass Kennwörter oder Schlüssel ins Repository gelangen. |
+| `main` | Änderungen landen nur auf `main`, wenn die Prüfung `build` grün ist. |
+
+Auf den Servern kommt ein Update an, sobald das neue MSI installiert wird, etwa über die Softwareverteilung.
+Das Tool selbst lädt bewusst nichts automatisch nach (siehe [Sicherheitskonzept](#sicherheitskonzept)).
 
 ## Entwicklung
 

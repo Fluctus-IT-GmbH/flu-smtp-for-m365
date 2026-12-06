@@ -69,9 +69,23 @@
       </Component>
     </ComponentGroup>
 
+    <!-- Startmenü: Verwaltung im Standardbrowser öffnen. -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="AdminShortcut">
+        <Shortcut Id="AdminShortcut"
+                  Name="Fluctus SMTP for Microsoft 365 – Verwaltung"
+                  Description="Verwaltung im Browser öffnen (http://localhost:9025)"
+                  Target="[%SystemRoot]\explorer.exe"
+                  Arguments="http://localhost:9025/"
+                  Icon="app.ico" />
+        <RegistryValue Root="HKLM" Key="Software\Fluctus\SmtpForM365" Name="AdminShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
     <Feature Id="Main" Title="Fluctus SMTP for Microsoft 365" Level="1">
       <ComponentGroupRef Id="AppFiles" />
       <ComponentGroupRef Id="Tools" />
+      <ComponentRef Id="AdminShortcut" />
     </Feature>
 
     <!-- Was Windows Installer nicht selbst kann, erledigt das Programm als SYSTEM:
@@ -92,6 +106,15 @@
     <WixVariable Id="WixUIDialogBmp" Value="Dialog.bmp" />
     <WixVariable Id="WixUIBannerBmp" Value="Banner.bmp" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
-              Value="Der Dienst läuft. Öffnen Sie auf diesem Server http://localhost:9025 und richten Sie unter „Microsoft 365“ die Verbindung ein. Zugriff haben lokale Administratoren und die Gruppe „Fluctus SMTP for Microsoft 365 Admins“." />
+              Value="Der Dienst läuft. Die Verwaltung finden Sie im Startmenü unter „Fluctus SMTP for Microsoft 365 – Verwaltung“ oder unter http://localhost:9025. Dort verbinden Sie unter „Microsoft 365“ den Mandanten." />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Verwaltung jetzt öffnen" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <CustomAction Id="OpenAdmin" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[%SystemRoot]\explorer.exe&quot; http://localhost:9025/"
+                  Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="OpenAdmin"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
   </Package>
 </Wix>

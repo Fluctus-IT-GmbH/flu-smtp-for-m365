@@ -96,6 +96,11 @@ Check 'Neustart bei Absturz' { (& sc.exe qfailure $ServiceName | Out-String) -ma
 Check 'Programmdateien vorhanden' { Test-Path (Join-Path $InstallDir 'Flu.SmtpForM365.exe') }
 Check 'Laufzeit enthalten (self-contained)' { Test-Path (Join-Path $InstallDir 'coreclr.dll') }
 Check 'Einrichtungsskript unter Tools' { Test-Path (Join-Path $InstallDir 'Tools\Install-FluSmtpForM365.ps1') }
+$shortcut = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Fluctus SMTP for Microsoft 365 – Verwaltung.lnk'
+Check 'Startmenü-Eintrag öffnet die Verwaltung' {
+    $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+    (Test-Path $shortcut) -and $lnk.TargetPath -like '*\explorer.exe' -and $lnk.Arguments -eq 'http://localhost:9025/'
+}
 
 Check 'Datenverzeichnis nur für SYSTEM, Administratoren und Dienst' {
     $acl = Get-Acl $DataDir
@@ -133,6 +138,7 @@ Invoke-Msi "/x `"$UpgradeMsi`"" 'uninstall.log'
 
 Check 'Dienst entfernt' { -not (Get-Service $ServiceName -ErrorAction SilentlyContinue) }
 Check 'Programmordner entfernt' { -not (Test-Path (Join-Path $InstallDir 'Flu.SmtpForM365.exe')) }
+Check 'Startmenü-Eintrag entfernt' { -not (Test-Path $shortcut) }
 Check 'Lokale Gruppe entfernt' { -not (Get-LocalGroup -Name $AdminGroup -ErrorAction SilentlyContinue) }
 Check 'Firewall-Regel entfernt' { -not (Get-NetFirewallRule -DisplayName $FirewallRule -ErrorAction SilentlyContinue) }
 Check 'Daten und eigene Einstellungen bleiben erhalten' {

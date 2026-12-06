@@ -13,6 +13,8 @@
     <OutputName>FluSmtpForM365-$(ProductVersion)</OutputName>
     <InstallerPlatform>x64</InstallerPlatform>
     <Cultures>de-DE</Cultures>
+    <!-- ICE57 hält den Startmenü-Eintrag fälschlich für benutzerbezogen; das Paket installiert pro Maschine (ALLUSERS=1). -->
+    <SuppressIces>ICE57</SuppressIces>
     <DefineConstants>ProductVersion=$(ProductVersion);PublishDir=$(PublishDir)</DefineConstants>
     <OutputPath>$(MSBuildThisFileDirectory)..\artifacts\installer\</OutputPath>
     <IntermediateOutputPath>$(MSBuildThisFileDirectory)obj\$(ProductVersion)\</IntermediateOutputPath>
