@@ -35,6 +35,10 @@ documentation below are in German. Licensed under the [Apache License 2.0](LICEN
 
 ---
 
+**Handbuch:** Jedes [Release](https://github.com/SvenBalje/flu-smtp-for-m365/releases) enthält das Handbuch
+`Fluctus-SMTP-for-Microsoft-365-Handbuch.pdf` mit Installation, Einrichtung, Betrieb und Fehlerbehebung
+(Quelle: [docs/handbuch/Handbuch.md](docs/handbuch/Handbuch.md)).
+
 ## Auf einen Blick
 
 | | |

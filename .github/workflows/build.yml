@@ -181,6 +181,13 @@ jobs:
           name: installer
           path: dist
 
+      # Das Handbuch (PDF aus docs/handbuch/Handbuch.md im Fluctus-Design) liegt jedem Release bei.
+      - name: Handbuch beilegen
+        run: |
+          set -euo pipefail
+          cp docs/handbuch/Fluctus-SMTP-for-Microsoft-365-Handbuch.pdf dist/
+          (cd dist && sha256sum Fluctus-SMTP-for-Microsoft-365-Handbuch.pdf >> SHA256SUMS.txt && cat SHA256SUMS.txt)
+
       - name: Release anlegen
         env:
           GH_TOKEN: ${{ github.token }}
@@ -207,6 +214,7 @@ jobs:
           {
             echo
             echo "---"
+            echo "Handbuch: Fluctus-SMTP-for-Microsoft-365-Handbuch.pdf (Installation, Einrichtung und Betrieb)"
             if [ -n "$SETUP_CLIENT_ID" ]; then echo "Einrichtungsassistent: aktiv"; else echo "Einrichtungsassistent: aus (Einrichtung per Tools\\Install-FluSmtpForM365.ps1 -Microsoft365Only)"; fi
             echo "Enthaltene .NET-Laufzeit: $RUNTIME"
           } >> "$notes"
