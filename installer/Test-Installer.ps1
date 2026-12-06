@@ -69,7 +69,9 @@ function Get-SmtpBanner {
 }
 
 function Get-WebStatus([int] $Port, [switch] $UseDefaultCredentials) {
-    $r = Invoke-WebRequest "http://localhost:$Port/api/status" -UseDefaultCredentials:$UseDefaultCredentials -SkipHttpErrorCheck -TimeoutSec 10
+    # Die Verwaltung lauscht nur auf localhost; die Windows-Anmeldung (Negotiate) verlässt den Rechner nicht.
+    $r = Invoke-WebRequest "http://localhost:$Port/api/status" -UseDefaultCredentials:$UseDefaultCredentials `
+        -AllowUnencryptedAuthentication:$UseDefaultCredentials -SkipHttpErrorCheck -TimeoutSec 10
     return [int]$r.StatusCode
 }
 
