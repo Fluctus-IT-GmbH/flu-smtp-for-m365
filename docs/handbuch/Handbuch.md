@@ -140,10 +140,11 @@ Achtung: Mit „Alle Postfächer“ könnte jedes freigegebene Gerät im Namen j
 
 1. Öffnen Sie auf dem Server die Verwaltung über das Startmenü oder unter http://localhost:9025 und wählen Sie den Reiter „Microsoft 365“.
 2. Wählen Sie die Absender wie oben beschrieben.
-3. Schalten Sie „Große Mails erlauben“ nur ein, wenn Geräte Mails über 3 MB senden, etwa große Scans.
-4. Lassen Sie „Einrichtungs-App danach aus dem Mandanten entfernen“ eingeschaltet.
-5. Klicken Sie auf „Bei Microsoft 365 anmelden und einrichten“ und melden Sie sich mit einem Globalen Administrator an.
-6. Beim ersten Mal fragt Microsoft nach der Zustimmung für die Einrichtungs-App „Fluctus SMTP – Einrichtung“ des verifizierten Herausgebers Fluctus IT GmbH. Stimmen Sie im Namen Ihrer Organisation zu.
+3. Senden Geräte auch im Namen von Verteilerlisten oder mit Adressen ohne eigenes Postfach, tragen Sie ein Versandpostfach ein und darunter die Verteilerlisten, für die es „Senden als“ bekommen soll. Mehr dazu im Abschnitt „Verteilerlisten, Aliase und Adressen ohne Postfach“.
+4. Schalten Sie „Große Mails erlauben“ nur ein, wenn Geräte Mails über 3 MB senden, etwa große Scans.
+5. Lassen Sie „Einrichtungs-App danach aus dem Mandanten entfernen“ eingeschaltet.
+6. Klicken Sie auf „Bei Microsoft 365 anmelden und einrichten“ und melden Sie sich mit einem Globalen Administrator an.
+7. Beim ersten Mal fragt Microsoft nach der Zustimmung für die Einrichtungs-App „Fluctus SMTP – Einrichtung“ des verifizierten Herausgebers Fluctus IT GmbH. Stimmen Sie im Namen Ihrer Organisation zu.
 
 Danach richtet das Relay alles ein und zeigt jeden Schritt an:
 
@@ -154,6 +155,7 @@ Danach richtet das Relay alles ein und zeigt jeden Schritt an:
 | Unternehmensanwendung | Dienstprinzipal der Anwendung |
 | Absendergruppe | vorhandene Gruppe prüfen oder neue Gruppe anlegen, entfällt bei „Alle Postfächer“ |
 | Rechte über Exchange-RBAC | Verwaltungsbereich für die Gruppe und die Rollen Application Mail.Send und gegebenenfalls Application Mail.ReadWrite; Rollen, die nicht mehr passen, werden entfernt |
+| Versandpostfach und „Senden als“ | Versandpostfach prüfen, in die Absendergruppe aufnehmen und ihm „Senden als“ für die angegebenen Verteilerlisten geben; entfällt ohne Versandpostfach |
 | Konfiguration speichern | Mandant, Anwendung und Zertifikat eintragen, große Mails ein- oder ausschalten |
 | Einrichtungs-App entfernen | die Einrichtungs-App aus dem Mandanten löschen, ihre Zustimmung erlischt |
 | Anmeldung des Relays prüfen | das Relay meldet sich mit dem Zertifikat an und prüft seine Rechte |
@@ -166,7 +168,7 @@ Der Zustimmungsdialog von Microsoft nennt drei Berechtigungen. Sie gelten nur f�
 
 | Berechtigung im Dialog | Wofür sie gebraucht wird |
 |---|---|
-| Exchange-Konfiguration verwalten | Absendergruppe prüfen oder anlegen, Verwaltungsbereich und RBAC-Rollen vergeben |
+| Exchange-Konfiguration verwalten | Absendergruppe prüfen oder anlegen, Verwaltungsbereich und RBAC-Rollen vergeben, „Senden als“ für das Versandpostfach erteilen |
 | Read and write applications | die Relay-Anwendung in Entra ID anlegen und ihr Zertifikat hinterlegen |
 | Anmelden und Benutzerprofil lesen | die Anmeldung selbst |
 
@@ -223,9 +225,34 @@ Stellen Sie in jedem Gerät oder Programm Folgendes ein:
 | Verschlüsselung | keine, oder STARTTLS, wenn Sie es in der Verwaltung eingeschaltet haben |
 | Absenderadresse | ein Postfach, das das Relay nutzen darf, zum Beispiel scanner@firma.de |
 
-Das Relay sendet über das Postfach, das als Absender angegeben ist. Ist die Absenderadresse nur ein Alias oder gar kein Postfach, legen Sie unter „Einstellungen“ eine Postfach-Zuordnung an, zum Beispiel noreply@firma.de = relay@firma.de. Dann sendet das Relay über das rechte Postfach.
+Das Relay sendet über das Postfach, das als Absender angegeben ist. Für Absender ohne eigenes Postfach lesen Sie den nächsten Abschnitt.
 
 Hinweis: Maßgeblich für die Empfänger ist der SMTP-Umschlag. Empfänger in Bcc werden korrekt übernommen. Adressen, die nur in den Kopfzeilen stehen, bekommen keine Kopie.
+
+### Verteilerlisten, Aliase und Adressen ohne Postfach
+
+Viele Geräte und Programme senden mit einer Adresse, die kein eigenes Postfach ist, etwa info@firma.de als Verteilerliste oder apps@firma.de ohne jeden Empfänger in Exchange. Microsoft 365 sendet aber immer über ein Postfach. So kommen solche Mails trotzdem an:
+
+| Absender | Beispiel | Was zu tun ist |
+|---|---|---|
+| Benutzerpostfach oder freigegebenes Postfach | vertrieb@firma.de | Nichts weiter. Das Postfach muss in der Absendergruppe sein. |
+| Alias eines Postfachs | noreply@firma.de als weitere Adresse von relay@firma.de | Postfach-Zuordnung noreply@firma.de = relay@firma.de anlegen. Damit Empfänger die Aliasadresse sehen, in Exchange Online Set-OrganizationConfig -SendFromAliasEnabled $true setzen. |
+| Verteilerliste oder E-Mail-aktivierte Gruppe | info@firma.de | Versandpostfach eintragen und ihm „Senden als“ für die Liste geben. Empfänger sehen die Liste als Absender. |
+| Adresse ohne Empfänger in Exchange | apps@firma.de | Am besten ein freigegebenes Postfach mit dieser Adresse anlegen; es braucht keine Lizenz. Sonst „Absender umschreiben“ einschalten. |
+
+**Versandpostfach:** Ein freigegebenes Postfach, zum Beispiel relay@firma.de, über das das Relay sendet, wenn der Absender selbst nicht senden kann. Sie tragen es im Assistenten oder unter „Einstellungen“ im Bereich „Wer darf einliefern?“ ein. Der Assistent nimmt es in die Absendergruppe auf, damit das Relay darüber senden darf. Mit dem PowerShell-Skript nehmen Sie es selbst in die Gruppe auf.
+
+**„Senden als“:** Damit das Versandpostfach im Namen einer Verteilerliste senden darf, braucht es das Recht „Senden als“. Der Assistent erteilt es für die Adressen, die Sie unter dem Versandpostfach eintragen. Von Hand geht es in der Exchange-Online-PowerShell:
+
+```
+Add-RecipientPermission -Identity info@firma.de -Trustee relay@firma.de -AccessRights SendAs
+```
+
+Exchange übernimmt das Recht nach bis zu einer Stunde.
+
+**So geht das Relay vor:** Es versucht zuerst das Postfach des Absenders. Meldet Microsoft 365, dass es dieses Postfach nicht gibt oder dass es nicht senden darf, versucht es das Versandpostfach im Namen des Absenders. Ist „Absender umschreiben“ eingeschaltet und klappt auch das nicht, geht die Mail mit dem Versandpostfach als Absender hinaus. Der Anzeigename lautet dann zum Beispiel „Anwendung (apps@firma.de)“, Antworten gehen an den ursprünglichen Absender. Welcher Weg funktioniert hat, merkt sich das Relay eine Stunde lang, damit nicht jede Mail alle Wege durchprobiert.
+
+Hinweis: Schalten Sie „Absender umschreiben“ nur ein, wenn es für eine Adresse kein Postfach geben soll. Ein freigegebenes Postfach mit der richtigen Adresse ist für Empfänger die klarere Lösung.
 
 ## Die Verwaltung
 
@@ -249,7 +276,7 @@ Hier richten Sie die Verbindung ein oder ändern sie, siehe Kapitel „Mit Micro
 | Bereich | Was Sie einstellen |
 |---|---|
 | SMTP-Dienst | Bindungsadresse, Port, Servername und STARTTLS mit dem Fingerabdruck eines Serverzertifikats aus dem Computerspeicher |
-| Wer darf einliefern? | IP-Freigaben (einzelne Adressen oder Netze in CIDR-Schreibweise), erlaubte Absender und Postfach-Zuordnungen |
+| Wer darf einliefern? | IP-Freigaben (einzelne Adressen oder Netze in CIDR-Schreibweise), erlaubte Absender, Postfach-Zuordnungen, Versandpostfach und „Absender umschreiben“ |
 | Microsoft 365 | Mandanten-ID, Anwendungs-ID und Zertifikat-Fingerabdruck; diese Werte setzt normalerweise der Assistent |
 | Größe und Wiederholung | große Mails, Höchstgröße, wie lange das Relay eine Zustellung wiederholt und wie viele Mails es gleichzeitig zustellt |
 | Aufbewahrung | wie lange Protokolldateien und fehlgeschlagene Mails aufbewahrt werden |
@@ -335,7 +362,8 @@ Einstellungen, die vor dem Start feststehen müssen, tragen Sie in %ProgramData%
 | Das Gerät bekommt 554 oder die Verbindung wird sofort getrennt. | Die IP-Adresse des Geräts ist nicht freigegeben. | Adresse oder Netz unter „Einstellungen“ bei den IP-Freigaben eintragen. |
 | Das Gerät bekommt 550, Absender nicht erlaubt. | Die Absenderadresse passt zu keiner Absenderregel. | Adresse oder Domain bei den erlaubten Absendern ergänzen. |
 | Das Gerät meldet, die Mail sei zu groß. | Die Mail ist größer als erlaubt. | Große Mails über „Einrichtung ändern“ erlauben und die Höchstgröße anpassen. |
-| Postfach nicht gefunden (ErrorInvalidUser) | Die Absenderadresse ist kein Postfach, etwa ein Alias oder eine nicht vorhandene Adresse. | Postfach-Zuordnung anlegen oder ein freigegebenes Postfach mit dieser Adresse einrichten. |
+| Absender kann nicht senden (ErrorInvalidUser) | Die Absenderadresse ist kein Postfach, etwa eine Verteilerliste, ein Alias oder eine nicht vorhandene Adresse. | Je nach Art der Adresse Versandpostfach eintragen, Postfach-Zuordnung anlegen oder ein freigegebenes Postfach einrichten, siehe „Verteilerlisten, Aliase und Adressen ohne Postfach“. Die Meldung nennt den passenden Schritt. |
+| Absender kann nicht senden (ErrorSendAsDenied) | Das Versandpostfach hat noch kein „Senden als“ für die Verteilerliste, oder Exchange hat das Recht noch nicht übernommen. | „Senden als“ im Assistenten oder mit Add-RecipientPermission erteilen. Bis zu einer Stunde warten, dann unter „Warteschlange“ erneut senden. |
 | Zugriff verweigert (ErrorAccessDenied) | Das Postfach liegt nicht in der Absendergruppe, oder Exchange hat neue Rechte noch nicht übernommen. | Postfach in die Gruppe aufnehmen. Nach einer Änderung bis zu zwei Stunden warten, dann unter „Warteschlange“ erneut senden. |
 | Microsoft 365: Nicht eingerichtet | Die Verbindung wurde noch nicht eingerichtet oder die Werte fehlen. | Im Reiter „Microsoft 365“ die Verbindung einrichten. |
 | Die Konfiguration wurde inzwischen geändert. | Das Formular war geöffnet, während sich die Konfiguration geändert hat, etwa durch den Assistenten. | „Neu laden“ wählen und die Änderung noch einmal eintragen. |

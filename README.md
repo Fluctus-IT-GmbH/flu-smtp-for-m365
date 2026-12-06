@@ -162,7 +162,9 @@ Exchange-RBAC für eine Gruppe.
 1. Auf dem Server `http://localhost:9025` öffnen, Reiter **Microsoft 365**. Ist dort ein Hinweis zu sehen, dass
    der Assistent nicht verfügbar ist, fehlt die Client-ID der [Einrichtungs-App](#einrichtungs-app).
 2. Absender wählen: eine vorhandene E-Mail-aktivierte Sicherheitsgruppe, eine neue, deren Postfächer Sie gleich
-   eintragen, oder **Alle Postfächer** (siehe [unten](#alle-postfächer-ohne-gruppe)).
+   eintragen, oder **Alle Postfächer** (siehe [unten](#alle-postfächer-ohne-gruppe)). Optional ein
+   **Versandpostfach** und die Verteilerlisten, für die es „Senden als“ bekommt
+   (siehe [Absender ohne eigenes Postfach](#absender-ohne-eigenes-postfach)).
 3. **Bei Microsoft 365 anmelden und einrichten** klicken und mit einem **Globalen Administrator** anmelden.
    Beim ersten Mal fragt Microsoft nach der Zustimmung für die Einrichtungs-App (in offiziellen Paketen die
    der Fluctus IT GmbH, bei eigenen Builds Ihre eigene, siehe [Einrichtungs-App](#einrichtungs-app)).
@@ -176,12 +178,14 @@ Danach richtet das Relay ein und zeigt jeden Schritt an:
 | Unternehmensanwendung | Dienstprinzipal der Anwendung |
 | Absendergruppe | vorhandene Gruppe prüfen oder neue Sicherheitsgruppe mit den Postfächern anlegen (entfällt bei „Alle Postfächer“) |
 | Exchange-RBAC | Verwaltungsbereich nur für die Gruppe (oder ohne Bereich), Rolle „Application Mail.Send“ (und bei großen Mails „Application Mail.ReadWrite“); eigene Rollen eines anderen Bereichs oder ein nicht mehr gebrauchtes Mail.ReadWrite werden entfernt |
-| Konfiguration | Mandant, Anwendung und Zertifikat eintragen, große Mails ein- oder ausschalten |
+| Versandpostfach | Postfach prüfen, in die Absendergruppe aufnehmen, „Senden als“ für die angegebenen Verteilerlisten erteilen (`Add-RecipientPermission`); entfällt ohne Versandpostfach |
+| Konfiguration | Mandant, Anwendung, Zertifikat und Versandpostfach eintragen, große Mails ein- oder ausschalten |
 | Einrichtungs-App entfernen | die Einrichtungs-App wieder aus dem Mandanten löschen, ihre Zustimmung erlischt |
 | Prüfung | das Relay meldet sich mit dem Zertifikat an; in Entra ID hat die Anwendung keine Berechtigungen, ihre Rechte kommen nur über Exchange-RBAC |
 
-Direkt nach der ersten Zustimmung antwortet Microsoft manchmal noch einige Sekunden mit „keine Berechtigung“.
-Der Assistent wartet dann bis zu 90 Sekunden und versucht es erneut. Bricht ein Lauf ab, löscht er das
+Direkt nach der ersten Zustimmung antwortet Microsoft manchmal noch mit „keine Berechtigung“, weil das erste
+Token die neuen Rechte noch nicht enthält. Der Assistent holt dann ein neues Token und versucht es bis zu
+90 Sekunden lang erneut. Bricht ein Lauf ab, löscht er das
 Zertifikat wieder, das er gerade erzeugt hat.
 
 **Nach der Einrichtung** zeigt der Reiter statt des Formulars die Karte **Verbunden mit Microsoft 365**: Mandant,
@@ -262,6 +266,24 @@ Ein Wechsel zurück zu einer Gruppe ist jederzeit möglich: Ein neuer Lauf entfe
    Adresse aus der Gruppe nutzen.
 5. Bei Bedarf **Benachrichtigungen** einschalten.
 6. Geräte auf den Server und Port 25 umstellen.
+
+### Absender ohne eigenes Postfach
+
+Microsoft 365 sendet immer über ein Postfach. Für Absender, die keins sind, gibt es diese Wege:
+
+| Absender | Was zu tun ist |
+|---|---|
+| Benutzer- oder freigegebenes Postfach (`vertrieb@firma.de`) | nichts, das Postfach muss in der Absendergruppe sein |
+| Alias eines Postfachs (`noreply@firma.de`) | Postfach-Zuordnung `noreply@firma.de = relay@firma.de`; damit der Alias beim Empfänger ankommt, `Set-OrganizationConfig -SendFromAliasEnabled $true` |
+| Verteilerliste (`info@firma.de`) | **Versandpostfach** eintragen und ihm „Senden als“ geben: im Assistenten oder mit `Add-RecipientPermission -Identity info@firma.de -Trustee relay@firma.de -AccessRights SendAs` |
+| Adresse ohne Empfänger (`apps@firma.de`) | freigegebenes Postfach mit dieser Adresse anlegen (ohne Lizenz) oder **Absender umschreiben** einschalten |
+
+Das Relay versucht zuerst das Postfach des Absenders. Meldet Graph `ErrorInvalidUser`, `ErrorSendAsDenied`,
+`ResourceNotFound`, `MailboxNotEnabledForRESTAPI` oder `ErrorAccessDenied`, sendet es über das Versandpostfach im
+Namen des Absenders. Mit „Absender umschreiben“ geht die Mail als letzter Ausweg vom Versandpostfach selbst
+hinaus: Anzeigename „Name (absender@firma.de)“, `Reply-To` auf den ursprünglichen Absender, `X-Original-From`
+in den Kopfzeilen. Den funktionierenden Weg merkt sich das Relay je Absender eine Stunde lang. Das
+Versandpostfach muss im RBAC-Bereich liegen; der Assistent nimmt es dafür in die Absendergruppe auf.
 
 Eigene Startparameter, etwa einen anderen Port für die Verwaltung, tragen Sie in
 `%ProgramData%\Fluctus\SmtpForM365\appsettings.local.json` ein, z. B. `{ "Web": { "Port": 9030 } }`.

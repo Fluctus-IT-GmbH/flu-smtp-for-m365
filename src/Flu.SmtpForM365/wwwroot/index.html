@@ -155,6 +155,17 @@
                 <small>Wir legen eine E-Mail-aktivierte Sicherheitsgruppe an. Benutzer können sie nicht selbst ändern.</small>
               </label>
             </div>
+            <h4 class="setup-subhead">Verteilerlisten und Adressen ohne Postfach <span class="meta">(optional)</span></h4>
+            <div class="fields-2">
+              <label>Versandpostfach
+                <input type="email" name="sendingMailbox" autocomplete="off" placeholder="relay@firma.de">
+                <small>Am besten ein freigegebenes Postfach (braucht keine Lizenz). Darüber gehen Mails von Absendern ohne eigenes Postfach. Es kommt automatisch in die Absendergruppe.</small>
+              </label>
+              <label>„Senden als“ für diese Adressen, eine pro Zeile
+                <textarea name="sendAsAddresses" rows="3" placeholder="info@firma.de&#10;vertrieb-alle@firma.de"></textarea>
+                <small>Meist Verteilerlisten. Das Versandpostfach darf dann in ihrem Namen senden; Empfänger sehen die Liste als Absender.</small>
+              </label>
+            </div>
             <label class="switch"><input type="checkbox" name="allowLargeMessages"><span></span>Große Mails erlauben (zusätzlich Mail.ReadWrite, im selben Bereich wie das Senden)</label>
             <label class="switch"><input type="checkbox" name="removeSetupApp" checked><span></span>Einrichtungs-App danach aus dem Mandanten entfernen</label>
             <div id="setup-errors" class="banner banner-error" hidden></div>
@@ -214,6 +225,18 @@
             <textarea name="delivery.senderMappings" rows="3" placeholder="noreply@firma.de = relay@firma.de"></textarea>
             <small>Für Aliasadressen, die kein eigenes Postfach sind. Gesendet wird über das rechte Postfach.</small>
           </label>
+          <div class="fields-2">
+            <label>Versandpostfach für Verteilerlisten und Adressen ohne Postfach
+              <input name="delivery.sendingMailbox" type="email" autocomplete="off" placeholder="relay@firma.de">
+              <small>Kann ein Absender selbst nicht senden, geht die Mail über dieses Postfach in seinem Namen hinaus („Senden als“).
+                Das Recht vergibt der Assistent unter „Microsoft 365“ oder <code>Add-RecipientPermission</code>. Leer = aus.</small>
+            </label>
+            <div>
+              <label class="switch"><input type="checkbox" name="delivery.rewriteUnknownSenders"><span></span>Absender umschreiben, wenn auch das nicht geht</label>
+              <small class="meta">Letzter Ausweg für Adressen ganz ohne Empfänger in Exchange: Die Mail kommt vom Versandpostfach,
+                der ursprüngliche Absender steht im Anzeigenamen und als Antwortadresse.</small>
+            </div>
+          </div>
         </article>
 
         <article class="card">

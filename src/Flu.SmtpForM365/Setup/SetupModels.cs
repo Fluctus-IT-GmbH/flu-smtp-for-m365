@@ -46,6 +46,15 @@ public sealed record SetupRequest
 
     public bool AllowLargeMessages { get; init; }
 
+    /// <summary>
+    /// Versandpostfach für Absender ohne eigenes Postfach (Verteilerlisten, Adressen von Anwendungen).
+    /// null = bisherige Einstellung behalten, leer = keins.
+    /// </summary>
+    public string? SendingMailbox { get; init; }
+
+    /// <summary>Adressen (meist Verteilerlisten), für die das Versandpostfach „Senden als“ bekommt.</summary>
+    public List<string> SendAsAddresses { get; init; } = [];
+
     public bool RenewCertificate { get; init; }
 
     /// <summary>Einrichtungs-App am Ende wieder aus dem Mandanten entfernen (Zustimmung erlischt).</summary>
@@ -84,6 +93,7 @@ public sealed class SetupJob
         new("serviceprincipal", "Unternehmensanwendung"),
         new("group", "Absendergruppe"),
         new("rbac", "Rechte über Exchange-RBAC"),
+        new("sendas", "Versandpostfach und „Senden als“"),
         new("config", "Konfiguration speichern"),
         new("cleanup", "Einrichtungs-App entfernen"),
         new("verify", "Anmeldung des Relays prüfen"),

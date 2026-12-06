@@ -63,8 +63,8 @@ public sealed class SetupService : IDisposable
     {
         public required string TenantId { get; init; }
         public required string Upn { get; init; }
-        public required string GraphToken { get; init; }
-        public required string RefreshToken { get; init; }
+        public required string GraphToken { get; set; }
+        public required string RefreshToken { get; set; }
     }
 
     // ------------------------------------------------------------------ Start und Anmeldung
@@ -72,6 +72,12 @@ public sealed class SetupService : IDisposable
     public static List<string> Validate(SetupRequest r)
     {
         var errors = new List<string>();
+        if (!string.IsNullOrWhiteSpace(r.SendingMailbox) && !IsPlainAddress(r.SendingMailbox))
+            errors.Add($"„{r.SendingMailbox}“ ist keine gültige Adresse für das Versandpostfach.");
+        if (r.SendAsAddresses.Count > 0 && string.IsNullOrWhiteSpace(r.SendingMailbox))
+            errors.Add("Für „Senden als“ wird ein Versandpostfach gebraucht.");
+        foreach (var a in r.SendAsAddresses.Where(a => !IsPlainAddress(a)))
+            errors.Add($"„{a}“ ist keine gültige Adresse für „Senden als“.");
         if (r.AllMailboxes) return errors;
         if (!IsPlainAddress(r.GroupAddress))
             errors.Add("Bitte die E-Mail-Adresse der Absendergruppe angeben.");
@@ -101,6 +107,8 @@ public sealed class SetupService : IDisposable
             GroupAddress = request.GroupAddress.Trim(),
             GroupName = request.GroupName.Trim(),
             Members = request.Members.Select(m => m.Trim()).Where(m => m.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            SendingMailbox = request.SendingMailbox?.Trim(),
+            SendAsAddresses = request.SendAsAddresses.Select(m => m.Trim()).Where(m => m.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
         };
 
         var verifier = Base64Url(RandomNumberGenerator.GetBytes(48));
@@ -185,6 +193,7 @@ public sealed class SetupService : IDisposable
                 job.Tenant = session.TenantId;
                 job.Admin = session.Upn;
             }
+            _logger.LogInformation("Rechte im Anmeldetoken: {Scopes}", SetupHttp.Str(accessClaims["scp"]) ?? "(keine)");
             Done(job, "signin", $"Angemeldet als {session.Upn} im Mandanten {session.TenantId}.");
             RunTask = Task.Run(() => RunAsync(job, session, _shutdown.Token), CancellationToken.None);
         }
@@ -305,9 +314,17 @@ public sealed class SetupService : IDisposable
             // 4. Gruppe
             current = "group";
             string? groupDn = null;
+            var sendingMailbox = r.SendingMailbox ?? before.Delivery.SendingMailbox;
             if (r.AllMailboxes)
                 Skip(job, current, "Keine Begrenzung gewählt: Das Relay darf über alle Postfächer senden.");
-            else groupDn = await EnsureGroupAsync(job, exo, r, ct);
+            else
+            {
+                // Das Versandpostfach sendet selbst über Graph und muss deshalb im Bereich der Anwendung liegen.
+                var groupRequest = sendingMailbox.Length > 0 && !r.Members.Contains(sendingMailbox, StringComparer.OrdinalIgnoreCase)
+                    ? r with { Members = [.. r.Members, sendingMailbox] }
+                    : r;
+                groupDn = await EnsureGroupAsync(job, exo, groupRequest, ct);
+            }
 
             // 5. Exchange-RBAC
             current = "rbac";
@@ -374,7 +391,13 @@ public sealed class SetupService : IDisposable
             else if (targetScope is null && large) Warn(job, current, rbacText);
             else Done(job, current, rbacText);
 
-            // 6. Konfiguration
+            // 6. Versandpostfach und „Senden als“
+            current = "sendas";
+            if (sendingMailbox.Length == 0)
+                Skip(job, current, "Kein Versandpostfach gewählt. Verteilerlisten und Adressen ohne Postfach können dann nicht senden.");
+            else await EnsureSendAsAsync(job, exo, sendingMailbox, r.SendAsAddresses, ct);
+
+            // 7. Konfiguration
             current = "config";
             Running(job, current);
             var latest = _settings.Current;
@@ -388,11 +411,17 @@ public sealed class SetupService : IDisposable
                     SenderGroup = r.AllMailboxes ? "" : r.GroupAddress,
                     AllMailboxes = r.AllMailboxes,
                 },
-                Delivery = latest.Delivery with { LargeMessagesEnabled = r.AllowLargeMessages },
+                Delivery = latest.Delivery with
+                {
+                    LargeMessagesEnabled = r.AllowLargeMessages,
+                    SendingMailbox = sendingMailbox,
+                    RewriteUnknownSenders = sendingMailbox.Length > 0 && latest.Delivery.RewriteUnknownSenders,
+                },
             });
             if (errors.Count > 0) throw new SetupException("Konfiguration ungültig: " + string.Join(" ", errors));
             configSaved = true;
-            var configText = "Mandant, Anwendung und Zertifikat eingetragen." + (r.AllowLargeMessages ? " Große Mails eingeschaltet." : " Große Mails aus.");
+            var configText = "Mandant, Anwendung und Zertifikat eingetragen." + (r.AllowLargeMessages ? " Große Mails eingeschaltet." : " Große Mails aus.") +
+                             (sendingMailbox.Length > 0 ? $" Versandpostfach: {sendingMailbox}." : "");
             if (replacedThumbprint is not null)
             {
                 bool removed;
@@ -537,6 +566,59 @@ public sealed class SetupService : IDisposable
         return SetupHttp.Str(group["DistinguishedName"]) ?? throw new SetupException("Exchange hat keinen DistinguishedName für die Gruppe geliefert.");
     }
 
+    /// <summary>
+    /// Prüft das Versandpostfach und gibt ihm „Senden als“ für die gewünschten Adressen (meist Verteilerlisten).
+    /// Vorhandene Rechte bleiben, es wird nichts entzogen.
+    /// </summary>
+    private async Task EnsureSendAsAsync(SetupJob job, ExchangeAdminClient exo, string mailbox, List<string> addresses, CancellationToken ct)
+    {
+        const string current = "sendas";
+        Running(job, current);
+        var box = await FindRecipientAsync(exo, mailbox, ct)
+                  ?? throw new SetupException($"Das Versandpostfach {mailbox} gibt es in Exchange Online nicht. Bitte ein freigegebenes Postfach anlegen (es braucht keine Lizenz) oder die Adresse prüfen.");
+        var boxType = SetupHttp.Str(box["RecipientTypeDetails"]) ?? "";
+        if (boxType is not ("UserMailbox" or "SharedMailbox"))
+            throw new SetupException($"{mailbox} ist kein Postfach ({boxType}). Als Versandpostfach eignet sich ein freigegebenes Postfach.");
+        var trustee = SetupHttp.Str(box["PrimarySmtpAddress"]) ?? mailbox;
+
+        var granted = new List<string>();
+        var present = new List<string>();
+        var missing = new List<string>();
+        foreach (var address in addresses)
+        {
+            var target = await FindRecipientAsync(exo, address, ct);
+            if (target is null) { missing.Add(address); continue; }
+            var identity = SetupHttp.Str(target["PrimarySmtpAddress"]) ?? address;
+            var permissions = await exo.InvokeAsync("Get-RecipientPermission", new JsonObject { ["Identity"] = identity, ["Trustee"] = trustee }, ct);
+            if (permissions.Any(x => x["AccessRights"]?.ToJsonString().Contains("SendAs", StringComparison.OrdinalIgnoreCase) == true))
+            {
+                present.Add(address);
+                continue;
+            }
+            await exo.InvokeAsync("Add-RecipientPermission", new JsonObject
+            {
+                ["Identity"] = identity,
+                ["Trustee"] = trustee,
+                ["AccessRights"] = new JsonArray("SendAs"),
+                ["Confirm"] = false,
+            }, ct);
+            granted.Add(address);
+        }
+
+        var text = $"Versandpostfach {trustee} ({(boxType == "SharedMailbox" ? "freigegebenes Postfach" : "Benutzerpostfach")})." +
+                   (granted.Count > 0 ? $" „Senden als“ neu für: {string.Join(", ", granted)} (wirkt nach bis zu einer Stunde)." : "") +
+                   (present.Count > 0 ? $" Bereits vorhanden für: {string.Join(", ", present)}." : "") +
+                   (addresses.Count == 0 ? " Keine Adressen für „Senden als“ angegeben." : "");
+        if (missing.Count > 0)
+            Warn(job, current, text + $" Nicht gefunden: {string.Join(", ", missing)}. Für eine Adresse ohne Postfach ein freigegebenes Postfach anlegen " +
+                               "oder unter Einstellungen „Absender umschreiben“ einschalten.");
+        else Done(job, current, text);
+    }
+
+    /// <summary>Empfänger zu einer Adresse, auch über zusätzliche Adressen (Aliase). null, wenn es keinen gibt.</summary>
+    private static async Task<JsonObject?> FindRecipientAsync(ExchangeAdminClient exo, string address, CancellationToken ct) =>
+        (await exo.InvokeAsync("Get-Recipient", new JsonObject { ["Filter"] = $"EmailAddresses -eq 'smtp:{address}'" }, ct)).FirstOrDefault();
+
     private static bool SameScope(JsonNode a, string? targetScope)
     {
         var scope = SetupHttp.Str(a["CustomResourceScope"]);
@@ -564,18 +646,44 @@ public sealed class SetupService : IDisposable
         CancellationToken ct, bool allowNotFound = false)
     {
         var until = DateTimeOffset.UtcNow + (_options.PropagationTimeout < TimeSpan.FromSeconds(90) ? _options.PropagationTimeout : TimeSpan.FromSeconds(90));
+        var first = true;
+        string? scopes = null;
         while (true)
         {
             try { return await Graph(s, method, path, body, ct, allowNotFound); }
             catch (SetupException ex) when (ex.Status == System.Net.HttpStatusCode.Forbidden)
             {
                 if (DateTimeOffset.UtcNow >= until)
-                    throw new SetupException("Keine Berechtigung, Anwendungen in Entra ID anzulegen (" + ex.Message +
-                                             "). Bitte mit einem Globalen Administrator oder Anwendungsadministrator anmelden.", ex.Status, ex.Code);
+                    throw new SetupException("Keine Berechtigung, Anwendungen in Entra ID anzulegen (" + ex.Message + ")." +
+                                             (scopes is not null && !scopes.Contains("Application.ReadWrite.All", StringComparison.OrdinalIgnoreCase)
+                                                 ? $" Das Zugriffstoken enthält nur: {scopes}." : "") +
+                                             " Bitte mit einem Globalen Administrator oder Anwendungsadministrator anmelden.", ex.Status, ex.Code);
                 SetDetail(job, step, "Microsoft übernimmt gerade die Zustimmung, das dauert meist einige Sekunden …");
-                await Task.Delay(_options.PropagationDelay, ct);
+                // Das erste Token nach einer frischen Zustimmung enthält die neuen Rechte oft noch nicht: Warten mit
+                // demselben Token hilft dann nicht, ein neues Token schon.
+                if (!first) await Task.Delay(_options.PropagationDelay, ct);
+                first = false;
+                try { scopes = await RefreshGraphTokenAsync(s, ct); }
+                catch (SetupException refresh) { _logger.LogWarning("Neues Graph-Token nicht erhalten: {Error}", refresh.Message); }
             }
         }
+    }
+
+    /// <summary>Holt mit dem Aktualisierungstoken ein neues Graph-Token und liefert dessen Rechte (scp).</summary>
+    private async Task<string> RefreshGraphTokenAsync(Session s, CancellationToken ct)
+    {
+        var tokens = await SetupHttp.TokenAsync(_http, new Uri(AuthorityEndpoint(s.TenantId, "token")),
+        [
+            new("client_id", _options.ClientId),
+            new("grant_type", "refresh_token"),
+            new("refresh_token", s.RefreshToken),
+            new("scope", SignInScope),
+        ], ct);
+        s.GraphToken = SetupHttp.Str(tokens["access_token"]) ?? throw new SetupException("Microsoft hat kein Zugriffstoken geliefert.");
+        if (SetupHttp.Str(tokens["refresh_token"]) is { Length: > 0 } rt) s.RefreshToken = rt;
+        var scopes = SetupHttp.Str(SetupHttp.JwtPayload(s.GraphToken)["scp"]) ?? "(keine)";
+        _logger.LogInformation("Neues Graph-Token nach 403, Rechte: {Scopes}", scopes);
+        return scopes;
     }
 
     /// <summary>Neue Objekte in Entra ID sind nicht sofort überall sichtbar: einige Male wiederholen.</summary>

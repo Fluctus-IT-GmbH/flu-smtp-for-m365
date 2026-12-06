@@ -156,6 +156,7 @@ public sealed class SettingsStore
                 .Where(m => !string.IsNullOrWhiteSpace(m.From) && !string.IsNullOrWhiteSpace(m.Mailbox))
                 .Select(m => new SenderMapping { From = m.From.Trim().ToLowerInvariant(), Mailbox = m.Mailbox.Trim() })
                 .ToList(),
+            SendingMailbox = (s.Delivery.SendingMailbox ?? "").Trim(),
         },
         Notifications = s.Notifications with
         {
@@ -212,6 +213,11 @@ public sealed class SettingsStore
         foreach (var m in s.Delivery.SenderMappings)
             if (!m.Mailbox.Contains('@') || !m.From.Contains('@'))
                 errors.Add($"Postfach-Zuordnung „{m.From} → {m.Mailbox}“ ist unvollständig.");
+        var sending = (s.Delivery.SendingMailbox ?? "").Trim();
+        if (sending.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(sending, @"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$"))
+            errors.Add($"Versandpostfach „{sending}“ ist keine gültige Adresse (name@firma.de).");
+        if (s.Delivery.RewriteUnknownSenders && sending.Length == 0)
+            errors.Add("„Absender umschreiben“ braucht ein Versandpostfach.");
 
         if (s.Notifications.Enabled)
         {

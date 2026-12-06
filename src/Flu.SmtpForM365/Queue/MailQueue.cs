@@ -33,6 +33,9 @@ public sealed record DraftProgress
     public string DraftId { get; init; } = "";
     public List<int> UploadedAttachments { get; init; } = [];
     public bool SendRequested { get; init; }
+
+    /// <summary>Der Entwurf trägt das Versandpostfach als Absender („Absender umschreiben“).</summary>
+    public bool Rewritten { get; init; }
 }
 
 /// <summary>
