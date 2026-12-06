@@ -171,13 +171,26 @@ Danach richtet das Relay ein und zeigt jeden Schritt an:
 | Anwendung in Entra ID | „Fluctus SMTP for Microsoft 365 (SERVER)“, nur mit dem Zertifikat, **ohne API-Berechtigungen** |
 | Unternehmensanwendung | Dienstprinzipal der Anwendung |
 | Absendergruppe | vorhandene Gruppe prüfen oder neue Sicherheitsgruppe mit den Postfächern anlegen (entfällt bei „Alle Postfächer“) |
-| Exchange-RBAC | Verwaltungsbereich nur für die Gruppe (oder ohne Bereich), Rolle „Application Mail.Send“ (und bei großen Mails „Application Mail.ReadWrite“); Rollen eines vorher gewählten anderen Bereichs werden entfernt |
-| Konfiguration | Mandant, Anwendung und Zertifikat eintragen |
+| Exchange-RBAC | Verwaltungsbereich nur für die Gruppe (oder ohne Bereich), Rolle „Application Mail.Send“ (und bei großen Mails „Application Mail.ReadWrite“); eigene Rollen eines anderen Bereichs oder ein nicht mehr gebrauchtes Mail.ReadWrite werden entfernt |
+| Konfiguration | Mandant, Anwendung und Zertifikat eintragen, große Mails ein- oder ausschalten |
 | Einrichtungs-App entfernen | die Einrichtungs-App wieder aus dem Mandanten löschen, ihre Zustimmung erlischt |
-| Prüfung | das Relay meldet sich mit dem Zertifikat an und hat keine tenant-weiten Rechte |
+| Prüfung | das Relay meldet sich mit dem Zertifikat an; in Entra ID hat die Anwendung keine Berechtigungen, ihre Rechte kommen nur über Exchange-RBAC |
 
-Ein zweiter Lauf prüft alles und ergänzt nur, was fehlt. Mit „Neues Anmeldezertifikat erzeugen“ erneuert er
-das Zertifikat.
+Direkt nach der ersten Zustimmung antwortet Microsoft manchmal noch einige Sekunden mit „keine Berechtigung“.
+Der Assistent wartet dann bis zu 90 Sekunden und versucht es erneut. Bricht ein Lauf ab, löscht er das
+Zertifikat wieder, das er gerade erzeugt hat.
+
+**Nach der Einrichtung** zeigt der Reiter statt des Formulars die Karte **Verbunden mit Microsoft 365**: Mandant,
+Anwendung, Gültigkeit des Zertifikats, Absender und die vergebenen Rechte. Dort gibt es zwei Aktionen:
+
+- **Einrichtung ändern** öffnet das Formular mit den eingerichteten Werten, etwa um von einer Gruppe auf alle
+  Postfächer zu wechseln oder große Mails ein- und auszuschalten. Der Lauf prüft alles, ergänzt, was fehlt, und
+  entfernt eigene Rollen, die nicht mehr passen. Schalten Sie große Mails aus, verliert die Anwendung
+  *Mail.ReadWrite*.
+- **Zertifikat erneuern** erzeugt nur ein neues Anmeldezertifikat. Absender und Rechte bleiben, wie sie sind.
+
+Beides braucht eine Anmeldung bei Microsoft. Der Schalter „Große Mails“ unter **Einstellungen** ändert keine
+Rechte in Microsoft 365; dafür ist „Einrichtung ändern“ da.
 
 **So funktioniert die Anmeldung:** Der Assistent nutzt den Autorisierungscode-Ablauf mit PKCE. Der Browser geht
 zu `login.microsoftonline.com` und kommt zu `http://localhost:9025/setup/callback` zurück. Die Einrichtungs-App
@@ -290,7 +303,7 @@ Geräte selbst und senden sie erneut.
 ## Zertifikat erneuern
 
 Das Anmeldezertifikat gilt zwei Jahre. Die Verwaltung warnt 30 Tage vorher, auf Wunsch auch per Mail.
-Am einfachsten erneuern Sie es mit dem Assistenten („Neues Anmeldezertifikat erzeugen“) oder per Skript:
+Am einfachsten erneuern Sie es im Reiter **Microsoft 365** mit **Zertifikat erneuern** oder per Skript:
 
 ```powershell
 & "$env:ProgramFiles\Fluctus\SmtpForM365\Tools\Install-FluSmtpForM365.ps1" -Microsoft365Only -RenewCertificate -TenantId firma.onmicrosoft.com

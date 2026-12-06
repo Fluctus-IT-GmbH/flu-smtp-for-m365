@@ -101,7 +101,8 @@ var app = builder.Build();
 
 app.UseRelayRequestGuards();
 app.UseDefaultFiles();
-app.UseStaticFiles();
+// Nach einem Update sofort die neue Oberfläche laden: Der Browser fragt jedes Mal nach (ETag), statt alte Dateien zu nutzen.
+app.UseStaticFiles(new StaticFileOptions { OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = "no-cache" });
 if (!disableAuth)
 {
     app.UseAuthentication();

@@ -4,7 +4,7 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
-const state = { settings: null, logSeq: 0, activeTab: 'uebersicht', setupDefaultsApplied: false };
+const state = { settings: null, logSeq: 0, activeTab: 'uebersicht', setupDefaultsApplied: false, setupEditing: false, setupCurrent: null };
 
 // ---------- API ----------
 async function api(path, options = {}) {
@@ -358,14 +358,18 @@ async function loadSetup() {
     const running = !!(s.job && s.job.state === 'Running');
     $('#setup-unavailable').hidden = s.available;
     $('#btn-setup').disabled = !s.available || running;
+    $('#btn-setup-change').disabled = !s.available || running;
+    $('#btn-setup-renew').disabled = !s.available || running;
+    state.setupCurrent = s.current;
 
-    if (!state.setupDefaultsApplied) {
+    // Nach einem abgeschlossenen Lauf das Formular wieder auf den eingerichteten Stand setzen.
+    const finished = !!(s.job && s.job.state !== 'Running' && s.job.state !== 'WaitingForSignIn');
+    if (!state.setupDefaultsApplied || (finished && state.lastJobState === 'Running')) {
       state.setupDefaultsApplied = true;
-      if (s.defaults.groupAddress) form.groupAddress.value = s.defaults.groupAddress;
-      if (s.defaults.allMailboxes) form.groupMode.value = 'all';
-      form.allowLargeMessages.checked = !!s.defaults.allowLargeMessages;
-      updateSetupFields();
+      applySetupDefaults(s.defaults);
+      state.setupEditing = false;
     }
+    renderSetupMode(s);
 
     const notice = $('#setup-notice');
     notice.textContent = s.notice || '';
@@ -376,7 +380,7 @@ async function loadSetup() {
     const msg = $('#setup-message');
     if (!job) {
       $('#setup-summary').textContent = s.configured
-        ? 'Die Verbindung ist eingerichtet. Ein neuer Lauf prüft alles und ergänzt, was fehlt.'
+        ? 'Die Verbindung ist eingerichtet. Hier erscheint der Fortschritt, wenn Sie die Einrichtung ändern oder das Zertifikat erneuern.'
         : 'Noch keine Einrichtung gestartet.';
       list.replaceChildren();
       msg.hidden = true;
@@ -394,6 +398,84 @@ async function loadSetup() {
     state.lastJobState = job.state;
   } catch (e) {
     showGlobalError(e.message);
+  }
+}
+
+function applySetupDefaults(d) {
+  const form = $('#form-setup');
+  form.groupAddress.value = d.groupAddress || '';
+  form.groupMode.value = d.allMailboxes ? 'all' : 'existing';
+  form.allowLargeMessages.checked = !!d.allowLargeMessages;
+  updateSetupFields();
+}
+
+// Verbunden: Karte mit dem Stand und zwei Aktionen. Nicht verbunden oder „Einrichtung ändern“: das Formular.
+function renderSetupMode(s) {
+  const c = s.current;
+  const connected = !!c;
+  $('#setup-connected').hidden = !connected || state.setupEditing;
+  $('#setup-form-wrap').hidden = connected && !state.setupEditing;
+  $('#btn-setup-cancel').hidden = !connected;
+  $('#setup-form-kicker').textContent = connected ? 'Änderung' : 'Einrichtung';
+  $('#setup-form-title').textContent = connected ? 'Einrichtung ändern' : 'Mit Microsoft 365 verbinden';
+  $('#btn-setup').textContent = connected ? 'Bei Microsoft 365 anmelden und Änderung übernehmen' : 'Bei Microsoft 365 anmelden und einrichten';
+  const intro = $('#setup-form-intro');
+  intro.dataset.first ??= intro.textContent;
+  intro.textContent = connected
+    ? 'Wählen Sie, was sich ändern soll: Absender und große Mails. Nach der Anmeldung passt das Tool nur die Rechte in Exchange an; Anwendung und Zertifikat bleiben, wie sie sind. Nicht mehr benötigte Rechte werden entfernt.'
+    : intro.dataset.first;
+  if (!connected) return;
+
+  const cert = c.certificate || {};
+  const days = cert.notAfter ? Math.floor((new Date(cert.notAfter) - Date.now()) / 86400000) : null;
+  const certText = cert.problem ? cert.problem : `gültig bis ${fmtDay(cert.notAfter)}` + (days !== null && days < 60 ? ` (noch ${days} Tage)` : '');
+  const rights = c.largeMessages ? 'Mail.Send, Mail.ReadWrite (große Mails)' : 'Mail.Send';
+  const facts = [
+    ['Mandant', c.tenantId],
+    ['Anwendung', c.clientId],
+    ['Anmeldezertifikat', certText, !!cert.problem || (days !== null && days < 60)],
+    ['Absender', c.allMailboxes ? 'alle Postfächer (keine Begrenzung)' : (c.senderGroup ? `Gruppe ${c.senderGroup}` : 'unbekannt (mit dem Skript eingerichtet?)'), c.allMailboxes],
+    ['Rechte (Exchange-RBAC)', rights + (c.allMailboxes ? ', für alle Postfächer' : ', nur für die Gruppe'), c.allMailboxes && c.largeMessages],
+  ];
+  $('#setup-facts').replaceChildren(...facts.flatMap(([k, v, warn]) => [el('dt', {}, k), el('dd', warn ? { class: 'warn' } : {}, v)]));
+}
+
+function startSetupEdit(editing) {
+  state.setupEditing = editing;
+  $('#setup-errors').hidden = true;
+  if (!editing) loadSetup();
+  else {
+    $('#setup-connected').hidden = true;
+    $('#setup-form-wrap').hidden = false;
+    $('#form-setup').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+// Nur das Zertifikat tauschen: gleiche Absender und Rechte wie eingerichtet.
+async function renewCertificate(btn) {
+  const c = state.setupCurrent;
+  const errBox = $('#setup-renew-errors');
+  errBox.hidden = true;
+  if (!c) return;
+  btn.disabled = true;
+  try {
+    const r = await api('/api/setup/start', { method: 'POST', body: {
+      allMailboxes: !!c.allMailboxes,
+      groupAddress: c.allMailboxes ? '' : (c.senderGroup || ''),
+      createGroup: false, groupName: '', members: [],
+      allowLargeMessages: !!c.largeMessages,
+      renewCertificate: true,
+      removeSetupApp: $('#form-setup').removeSetupApp.checked,
+    } });
+    const target = new URL(r.authorizeUrl);
+    if (target.protocol !== 'https:') throw new Error('Unerwartete Anmeldeadresse.');
+    location.assign(target.href);
+  } catch (e) {
+    const errors = e.data && e.data.errors ? e.data.errors : [e.message];
+    errBox.replaceChildren(el('strong', {}, 'Zertifikat erneuern geht so nicht:'), el('ul', {}, ...errors.map(x => el('li', {}, x))),
+      el('span', {}, 'Bitte „Einrichtung ändern“ verwenden.'));
+    errBox.hidden = false;
+    btn.disabled = false;
   }
 }
 
@@ -421,7 +503,7 @@ async function startSetup(form) {
       groupName: isNew ? form.groupName.value.trim() : '',
       members: isNew ? lines(form.members.value) : [],
       allowLargeMessages: form.allowLargeMessages.checked,
-      renewCertificate: form.renewCertificate.checked,
+      renewCertificate: false,
       removeSetupApp: form.removeSetupApp.checked,
     } });
     // Nur zu einer https-Anmeldeseite weiterleiten.
@@ -447,6 +529,10 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#log-only-problems').addEventListener('change', () => loadLog(true));
   $('#form-setup').addEventListener('submit', e => { e.preventDefault(); startSetup(e.currentTarget); });
   $('#form-setup').addEventListener('change', updateSetupFields);
+  $('#btn-setup-change').addEventListener('click', () => startSetupEdit(true));
+  $('#btn-setup-cancel').addEventListener('click', () => { applySetupDefaults({
+    groupAddress: state.setupCurrent?.senderGroup, allMailboxes: state.setupCurrent?.allMailboxes, allowLargeMessages: state.setupCurrent?.largeMessages }); startSetupEdit(false); });
+  $('#btn-setup-renew').addEventListener('click', e => renewCertificate(e.currentTarget));
 
   const initial = location.hash.slice(1);
   loadStatus();

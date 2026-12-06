@@ -200,6 +200,8 @@ public sealed class SetupService : IDisposable
     {
         var current = "certificate";
         X509Certificate2? cert = null;
+        string? createdThumbprint = null;
+        var configSaved = false;
         try
         {
             var r = job.Request;
@@ -221,6 +223,7 @@ public sealed class SetupService : IDisposable
             if (cert is null)
             {
                 cert = _certificates.Create($"CN=Fluctus SMTP for Microsoft 365 {machine}", DateTimeOffset.UtcNow.AddYears(2));
+                createdThumbprint = cert.Thumbprint;
                 if (!string.IsNullOrEmpty(before.Graph.CertificateThumbprint) && before.Graph.CertificateThumbprint != cert.Thumbprint)
                     replacedThumbprint = before.Graph.CertificateThumbprint;
                 Done(job, current, $"Neues Zertifikat {cert.Thumbprint}, gültig bis {cert.NotAfter:dd.MM.yyyy}. Der Schlüssel ist nicht exportierbar und nur für den Dienst lesbar.");
@@ -233,11 +236,11 @@ public sealed class SetupService : IDisposable
             JsonNode? app = null;
             const string select = "$select=id,appId,displayName,keyCredentials,requiredResourceAccess";
             if (sameTenant && Guid.TryParse(before.Graph.ClientId, out _))
-                app = await Graph(s, HttpMethod.Get, $"applications(appId='{before.Graph.ClientId}')?{select}", null, ct, allowNotFound: true);
+                app = await GraphAfterConsent(job, current, s, HttpMethod.Get, $"applications(appId='{before.Graph.ClientId}')?{select}", null, ct, allowNotFound: true);
             if (app is null)
             {
                 var filter = Uri.EscapeDataString($"displayName eq '{appName}'");
-                app = (await Graph(s, HttpMethod.Get, $"applications?$filter={filter}&{select}", null, ct))?["value"]?.AsArray().FirstOrDefault();
+                app = (await GraphAfterConsent(job, current, s, HttpMethod.Get, $"applications?$filter={filter}&{select}", null, ct))?["value"]?.AsArray().FirstOrDefault();
             }
 
             var keyCredential = new JsonObject
@@ -251,7 +254,7 @@ public sealed class SetupService : IDisposable
             string detail;
             if (app is null)
             {
-                app = await Graph(s, HttpMethod.Post, "applications", new JsonObject
+                app = await GraphAfterConsent(job, current, s, HttpMethod.Post, "applications", new JsonObject
                 {
                     ["displayName"] = appName,
                     ["signInAudience"] = "AzureADMyOrg",
@@ -266,7 +269,7 @@ public sealed class SetupService : IDisposable
                 var hasKey = app["keyCredentials"]?.AsArray().Any(k => SetupHttp.Str(k?["customKeyIdentifier"]) == hash) == true;
                 if (!hasKey)
                 {
-                    await Graph(s, HttpMethod.Patch, $"applications/{SetupHttp.Str(app["id"])}", new JsonObject { ["keyCredentials"] = new JsonArray(keyCredential) }, ct);
+                    await GraphAfterConsent(job, current, s, HttpMethod.Patch, $"applications/{SetupHttp.Str(app["id"])}", new JsonObject { ["keyCredentials"] = new JsonArray(keyCredential) }, ct);
                     detail = $"„{SetupHttp.Str(app["displayName"])}“ vorhanden, neues Zertifikat hinterlegt (alte entfernt).";
                 }
                 else detail = $"„{SetupHttp.Str(app["displayName"])}“ ist bereits eingerichtet.";
@@ -333,7 +336,7 @@ public sealed class SetupService : IDisposable
                 targetScope = scopeName;
             }
 
-            var large = r.AllowLargeMessages || before.Delivery.LargeMessagesEnabled;
+            var large = r.AllowLargeMessages;
             var roles = large ? new[] { MailSendRole, MailReadWriteRole } : [MailSendRole];
             var assigned = await exo.InvokeAsync("Get-ManagementRoleAssignment", new JsonObject { ["RoleAssignee"] = spIdentity }, ct);
             var granted = new List<string>();
@@ -346,10 +349,11 @@ public sealed class SetupService : IDisposable
                 granted.Add(role);
             }
 
-            // Beim Wechsel zwischen Gruppe und allen Postfächern die Rechte mit dem alten Bereich entfernen,
-            // sonst gälten sie weiter (z. B. alle Postfächer, obwohl jetzt eine Gruppe gewählt ist).
+            // Eigene Rollen entfernen, die nicht mehr passen: anderer Bereich (Wechsel zwischen Gruppe und allen Postfächern)
+            // oder nicht mehr gebraucht (Mail.ReadWrite, wenn große Mails aus sind). Sonst gälten sie weiter.
             var removedAssignments = new List<JsonNode>();
-            foreach (var a in assigned.Where(a => SetupHttp.Str(a["Role"]) is MailSendRole or MailReadWriteRole && !SameScope(a, targetScope)))
+            foreach (var a in assigned.Where(a => SetupHttp.Str(a["Role"]) is MailSendRole or MailReadWriteRole &&
+                                                  (!SameScope(a, targetScope) || !roles.Contains(SetupHttp.Str(a["Role"])))))
             {
                 var identity = SetupHttp.Str(a["Name"]) ?? SetupHttp.Str(a["Identity"]);
                 if (identity is null) continue;
@@ -384,10 +388,11 @@ public sealed class SetupService : IDisposable
                     SenderGroup = r.AllMailboxes ? "" : r.GroupAddress,
                     AllMailboxes = r.AllMailboxes,
                 },
-                Delivery = r.AllowLargeMessages ? latest.Delivery with { LargeMessagesEnabled = true } : latest.Delivery,
+                Delivery = latest.Delivery with { LargeMessagesEnabled = r.AllowLargeMessages },
             });
             if (errors.Count > 0) throw new SetupException("Konfiguration ungültig: " + string.Join(" ", errors));
-            var configText = "Mandant, Anwendung und Zertifikat eingetragen." + (r.AllowLargeMessages ? " Große Mails eingeschaltet." : "");
+            configSaved = true;
+            var configText = "Mandant, Anwendung und Zertifikat eingetragen." + (r.AllowLargeMessages ? " Große Mails eingeschaltet." : " Große Mails aus.");
             if (replacedThumbprint is not null)
             {
                 bool removed;
@@ -440,8 +445,9 @@ public sealed class SetupService : IDisposable
             {
                 var roleClaims = SetupHttp.JwtPayload(token)["roles"]?.AsArray().Select(SetupHttp.Str).OfType<string>().ToList() ?? [];
                 var wide = roleClaims.Where(x => TenantWideMailRoles.Contains(x, StringComparer.OrdinalIgnoreCase)).ToList();
-                if (wide.Count > 0) Warn(job, current, $"Anmeldung klappt, aber die Anwendung hat tenant-weite Rechte ({string.Join(", ", wide)}). Bitte in Entra ID entfernen.");
-                else Done(job, current, "Das Relay meldet sich mit dem Zertifikat an und hat keine tenant-weiten Rechte." + rbacDelay);
+                if (wide.Count > 0) Warn(job, current, $"Anmeldung klappt, aber die Anwendung hat API-Berechtigungen in Entra ID ({string.Join(", ", wide)}). Bitte entfernen.");
+                else Done(job, current, "Das Relay meldet sich mit dem Zertifikat an. In Entra ID hat die Anwendung keine Berechtigungen, ihre Rechte kommen nur über Exchange-RBAC" +
+                                        (r.AllMailboxes ? " und gelten für alle Postfächer." : " und gelten nur für die Postfächer der Gruppe.") + rbacDelay);
             }
 
             lock (_lock)
@@ -462,7 +468,21 @@ public sealed class SetupService : IDisposable
         finally
         {
             cert?.Dispose();
+            if (createdThumbprint is not null && !configSaved) RemoveUnusedCertificate(job, createdThumbprint);
         }
+    }
+
+    /// <summary>Ein abgebrochener Lauf löscht das Zertifikat wieder, das er erzeugt hat; der nächste Lauf erzeugt ein neues.</summary>
+    private void RemoveUnusedCertificate(SetupJob job, string thumbprint)
+    {
+        bool removed;
+        try { removed = _certificates.Remove(thumbprint); }
+        catch (Exception ex) when (ex is CryptographicException or UnauthorizedAccessException) { removed = false; }
+        lock (_lock)
+            job.Message = (job.Message ?? "") + (removed
+                ? " Das in diesem Lauf erzeugte Zertifikat wurde wieder gelöscht."
+                : $" Das in diesem Lauf erzeugte Zertifikat {thumbprint} wird nicht gebraucht und kann gelöscht werden.");
+        _logger.LogInformation("Nicht verwendetes Zertifikat {Thumbprint} {Result}.", thumbprint, removed ? "gelöscht" : "konnte nicht gelöscht werden");
     }
 
     // ------------------------------------------------------------------ Hilfen
@@ -535,6 +555,28 @@ public sealed class SetupService : IDisposable
 
     private Task<JsonNode?> Graph(Session s, HttpMethod method, string path, JsonNode? body, CancellationToken ct, bool allowNotFound = false) =>
         SetupHttp.SendAsync(_http, method, new Uri(new Uri(_settings.Current.Graph.GraphBaseUrl), path), s.GraphToken, body, ct, allowNotFound);
+
+    /// <summary>
+    /// Direkt nach der ersten Zustimmung kennt Graph die Rechte der Einrichtungs-App oft noch nicht überall und antwortet
+    /// mit 403. Dann kurz warten und wiederholen; bleibt es dabei, fehlen dem Konto die Rechte.
+    /// </summary>
+    private async Task<JsonNode?> GraphAfterConsent(SetupJob job, string step, Session s, HttpMethod method, string path, JsonNode? body,
+        CancellationToken ct, bool allowNotFound = false)
+    {
+        var until = DateTimeOffset.UtcNow + (_options.PropagationTimeout < TimeSpan.FromSeconds(90) ? _options.PropagationTimeout : TimeSpan.FromSeconds(90));
+        while (true)
+        {
+            try { return await Graph(s, method, path, body, ct, allowNotFound); }
+            catch (SetupException ex) when (ex.Status == System.Net.HttpStatusCode.Forbidden)
+            {
+                if (DateTimeOffset.UtcNow >= until)
+                    throw new SetupException("Keine Berechtigung, Anwendungen in Entra ID anzulegen (" + ex.Message +
+                                             "). Bitte mit einem Globalen Administrator oder Anwendungsadministrator anmelden.", ex.Status, ex.Code);
+                SetDetail(job, step, "Microsoft übernimmt gerade die Zustimmung, das dauert meist einige Sekunden …");
+                await Task.Delay(_options.PropagationDelay, ct);
+            }
+        }
+    }
 
     /// <summary>Neue Objekte in Entra ID sind nicht sofort überall sichtbar: einige Male wiederholen.</summary>
     private async Task<T> Propagation<T>(SetupJob job, string step, Func<Task<T>> action, Func<Exception, bool> retry, CancellationToken ct)
