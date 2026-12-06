@@ -91,6 +91,20 @@ public sealed record DeliverySettings
     /// <summary>Zuordnung Absenderadresse → Postfach, über das gesendet wird (z. B. Alias → Hauptadresse).</summary>
     public List<SenderMapping> SenderMappings { get; init; } = [];
 
+    /// <summary>
+    /// Postfach, über das Mails gesendet werden, deren Absender selbst nicht senden kann: Verteilerlisten,
+    /// Aliase und Adressen ohne Postfach. Für Verteilerlisten braucht es dort „Senden als“
+    /// (Add-RecipientPermission). Leer = kein Ausweichweg.
+    /// </summary>
+    public string SendingMailbox { get; init; } = "";
+
+    /// <summary>
+    /// Letzter Ausweg, wenn auch das Versandpostfach nicht im Namen des Absenders senden darf: Die Mail geht
+    /// mit dem Versandpostfach als Absender hinaus, der ursprüngliche Absender steht im Anzeigenamen und als
+    /// Antwortadresse. Braucht <see cref="SendingMailbox"/>.
+    /// </summary>
+    public bool RewriteUnknownSenders { get; init; }
+
     /// <summary>Wie lange eine Mail höchstens wiederholt wird, bevor sie als fehlgeschlagen gilt.</summary>
     public int MaxRetryHours { get; init; } = 48;
 

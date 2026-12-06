@@ -66,6 +66,19 @@ public class SettingsValidationTests
         Assert.Equal(valid, errors.Count == 0);
     }
 
+    [Theory]
+    [InlineData("", false, true)]
+    [InlineData("versand@firma.de", false, true)]
+    [InlineData("versand@firma.de", true, true)]
+    [InlineData("versand", false, false)]
+    [InlineData("a@b@firma.de", false, false)]
+    [InlineData("", true, false)]
+    public void SendingMailboxIsChecked(string mailbox, bool rewrite, bool valid)
+    {
+        var errors = SettingsStore.Validate(new RelaySettings { Delivery = new DeliverySettings { SendingMailbox = mailbox, RewriteUnknownSenders = rewrite } });
+        Assert.Equal(valid, errors.Count == 0);
+    }
+
     [Fact]
     public void OldConfigWithoutLogsKeepsThirtyDays()
     {

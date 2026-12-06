@@ -70,6 +70,23 @@ public static class MessagePreparer
         return new PreparedMessage(mailbox, sender);
     }
 
+    /// <summary>
+    /// Setzt das Versandpostfach als Absender, weil der eigentliche Absender kein Postfach hat und das
+    /// Versandpostfach nicht in seinem Namen senden darf. Empfänger sehen den ursprünglichen Absender im
+    /// Anzeigenamen, Antworten gehen an ihn (Reply-To), X-Original-From hält ihn fest.
+    /// </summary>
+    public static void RewriteSender(MimeMessage msg, string sender, string sendingMailbox)
+    {
+        var original = msg.From.Mailboxes.FirstOrDefault() ?? new MailboxAddress("", sender);
+        var name = string.IsNullOrWhiteSpace(original.Name) ? sender : $"{original.Name} ({sender})";
+        msg.Headers.Remove("X-Original-From");
+        msg.Headers.Add("X-Original-From", original.ToString());
+        if (!msg.ReplyTo.Mailboxes.Any()) msg.ReplyTo.Add(new MailboxAddress(original.Name, original.Address));
+        msg.From.Clear();
+        msg.From.Add(new MailboxAddress(name, sendingMailbox));
+        msg.Sender = null;
+    }
+
     private static bool Same(MailboxAddress a, MailboxAddress b) =>
         string.Equals(a.Address, b.Address, StringComparison.OrdinalIgnoreCase);
 

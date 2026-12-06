@@ -239,6 +239,9 @@ function updateDependentFields() {
   form['delivery.maxMessageSizeMb'].disabled = !large;
   $('#large-hint').hidden = !large;
   form['smtp.startTlsCertificateThumbprint'].disabled = !form['smtp.startTlsEnabled'].checked;
+  const rewrite = form['delivery.rewriteUnknownSenders'];
+  rewrite.disabled = !form['delivery.sendingMailbox'].value.trim();
+  if (rewrite.disabled) rewrite.checked = false;
   const notify = form['notifications.enabled'].checked;
   form['notifications.fromMailbox'].disabled = !notify;
   form['notifications.recipients'].disabled = !notify;
@@ -420,6 +423,7 @@ function applySetupDefaults(d) {
   form.groupAddress.value = d.groupAddress || '';
   form.groupMode.value = d.allMailboxes ? 'all' : 'existing';
   form.allowLargeMessages.checked = !!d.allowLargeMessages;
+  form.sendingMailbox.value = d.sendingMailbox || '';
   updateSetupFields();
 }
 
@@ -436,7 +440,7 @@ function renderSetupMode(s) {
   const intro = $('#setup-form-intro');
   intro.dataset.first ??= intro.textContent;
   intro.textContent = connected
-    ? 'Wählen Sie, was sich ändern soll: Absender und große Mails. Nach der Anmeldung passt das Tool nur die Rechte in Exchange an; Anwendung und Zertifikat bleiben, wie sie sind. Nicht mehr benötigte Rechte werden entfernt.'
+    ? 'Wählen Sie, was sich ändern soll: Absender, Versandpostfach und große Mails. Nach der Anmeldung passt das Tool nur die Rechte in Exchange an; Anwendung und Zertifikat bleiben, wie sie sind. Nicht mehr benötigte Rechte werden entfernt.'
     : intro.dataset.first;
   if (!connected) return;
 
@@ -450,6 +454,7 @@ function renderSetupMode(s) {
     ['Anmeldezertifikat', certText, !!cert.problem || (days !== null && days < 60)],
     ['Absender', c.allMailboxes ? 'alle Postfächer (keine Begrenzung)' : (c.senderGroup ? `Gruppe ${c.senderGroup}` : 'unbekannt (mit dem Skript eingerichtet?)'), c.allMailboxes],
     ['Rechte (Exchange-RBAC)', rights + (c.allMailboxes ? ', für alle Postfächer' : ', nur für die Gruppe'), c.allMailboxes && c.largeMessages],
+    ['Versandpostfach', c.sendingMailbox || 'keins (Verteilerlisten können nicht senden)'],
   ];
   $('#setup-facts').replaceChildren(...facts.flatMap(([k, v, warn]) => [el('dt', {}, k), el('dd', warn ? { class: 'warn' } : {}, v)]));
 }
@@ -478,6 +483,7 @@ async function renewCertificate(btn) {
       groupAddress: c.allMailboxes ? '' : (c.senderGroup || ''),
       createGroup: false, groupName: '', members: [],
       allowLargeMessages: !!c.largeMessages,
+      sendingMailbox: null, sendAsAddresses: [],
       renewCertificate: true,
       removeSetupApp: $('#form-setup').removeSetupApp.checked,
     } });
@@ -517,6 +523,8 @@ async function startSetup(form) {
       groupName: isNew ? form.groupName.value.trim() : '',
       members: isNew ? lines(form.members.value) : [],
       allowLargeMessages: form.allowLargeMessages.checked,
+      sendingMailbox: form.sendingMailbox.value.trim(),
+      sendAsAddresses: lines(form.sendAsAddresses.value),
       renewCertificate: false,
       removeSetupApp: form.removeSetupApp.checked,
     } });

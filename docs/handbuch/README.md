@@ -9,6 +9,6 @@ Nach einer Änderung an `Handbuch.md` bitte die PDF-Datei neu erzeugen und mit e
 1. `Handbuch.md` mit `fx_docx.py umsetzen … --vorlage dokument --feld "Dokumentart=Handbuch"
    --feld "Untertitel=Installation, Einrichtung und Betrieb"` aus dem Fluctus-Corporate-Design auf die
    Dokumentvorlage legen.
-2. Nummerierte Listen je Abschnitt bei 1 beginnen lassen und in Word als PDF speichern.
+2. Die erzeugte `.docx` in Word als PDF speichern. Nummerierte Listen beginnen je Abschnitt bei 1, das erledigt `fx_docx.py`.
 
 Beispielwerte im Handbuch sind immer Platzhalter (`firma.de`, `FIRMA\Relay-Admins`, `192.168.10.25`).

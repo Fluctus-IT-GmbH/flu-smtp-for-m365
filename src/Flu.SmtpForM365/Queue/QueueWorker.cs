@@ -164,9 +164,9 @@ public sealed class QueueWorker(
         "ErrorAccessDenied" or "Authorization_RequestDenied" or "AccessDenied" =>
             $"Zugriff verweigert ({g.Code}). Das Postfach liegt vermutlich nicht im Exchange-RBAC-Bereich der Anwendung oder das Recht fehlt.",
         "ErrorInvalidUser" or "MailboxNotEnabledForRESTAPI" or "ResourceNotFound" =>
-            $"Postfach nicht gefunden ({g.Code}). Absenderadresse prüfen oder eine Postfach-Zuordnung anlegen.",
+            $"Postfach nicht gefunden ({g.Code}). Absenderadresse prüfen; für Verteilerlisten und Adressen ohne Postfach unter Einstellungen ein Versandpostfach eintragen.",
         "ErrorMessageSizeExceeded" => "Die Mail überschreitet die Größengrenze des Postfachs.",
-        "ErrorSendAsDenied" => "Das Postfach darf nicht im Namen dieses Absenders senden (Senden als).",
+        "ErrorSendAsDenied" => "Das Postfach darf nicht im Namen dieses Absenders senden. Recht in Exchange Online erteilen: Add-RecipientPermission -Identity <Absender> -Trustee <Postfach> -AccessRights SendAs.",
         _ => $"Graph {(int)g.Status} {g.Code}: {g.GraphMessage}",
     };
 

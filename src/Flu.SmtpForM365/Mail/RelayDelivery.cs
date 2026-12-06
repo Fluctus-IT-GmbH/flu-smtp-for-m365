@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using Flu.SmtpForM365.Configuration;
 using Flu.SmtpForM365.Graph;
@@ -8,11 +9,28 @@ namespace Flu.SmtpForM365.Mail;
 
 public enum DeliveryPath { Direct, Draft }
 
-/// <summary>Stellt eine Mail aus der Warteschlange über Graph zu.</summary>
+/// <summary>
+/// Stellt eine Mail aus der Warteschlange über Graph zu. Kann der Absender selbst nicht senden
+/// (Verteilerliste, Alias, Adresse ohne Postfach), geht die Mail über das Versandpostfach hinaus:
+/// erst im Namen des Absenders („Senden als“), auf Wunsch zuletzt mit umgeschriebenem Absender.
+/// </summary>
 public sealed class RelayDelivery(GraphMailClient graph, SettingsStore settings, ILogger<RelayDelivery> logger)
 {
-    /// <param name="saveProgress">Speichert den Entwurfsstand, damit eine Wiederholung dort weitermacht.</param>
-    public async Task<DeliveryPath> DeliverAsync(QueueEntry entry, Stream raw, Func<DraftProgress, Task> saveProgress, CancellationToken ct)
+    /// <summary>Graph-Fehler, bei denen der Absender bzw. das Postfach nicht senden kann: Dann kommt der nächste Weg dran.</summary>
+    private static readonly HashSet<string> SenderCodes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ErrorInvalidUser", "MailboxNotEnabledForRESTAPI", "ResourceNotFound", "ErrorSendAsDenied", "ErrorAccessDenied", "AccessDenied",
+    };
+
+    /// <summary>So lange merkt sich das Relay, welcher Weg für einen Absender funktioniert hat.</summary>
+    private static readonly TimeSpan RememberRoute = TimeSpan.FromHours(1);
+
+    private sealed record Route(string Mailbox, bool Rewrite);
+
+    private readonly ConcurrentDictionary<string, (Route Route, DateTimeOffset Until)> _known = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <param name="saveProgress">Speichert den Entwurfsstand (null = kein Entwurf), damit eine Wiederholung dort weitermacht.</param>
+    public async Task<DeliveryPath> DeliverAsync(QueueEntry entry, Stream raw, Func<DraftProgress?, Task> saveProgress, CancellationToken ct)
     {
         var delivery = settings.Current.Delivery;
         MimeMessage msg;
@@ -26,16 +44,126 @@ public sealed class RelayDelivery(GraphMailClient graph, SettingsStore settings,
         }
 
         var prepared = MessagePreparer.Prepare(msg, entry.EnvelopeFrom, entry.Recipients, delivery);
+        var routes = Routes(prepared, delivery);
+        var normal = routes[0];
+        var key = $"{prepared.Sender}|{prepared.Mailbox}|{delivery.SendingMailbox}|{delivery.RewriteUnknownSenders}";
 
+        // Ein begonnener Entwurf wird auf seinem Weg zu Ende geführt; sonst zuerst der Weg, der zuletzt funktioniert hat.
+        if (entry.Draft is { } begun) Prefer(routes, r => Same(r.Mailbox, begun.Mailbox) && r.Rewrite == begun.Rewritten);
+        else if (_known.TryGetValue(key, out var known) && known.Until > DateTimeOffset.UtcNow) Prefer(routes, r => r == known.Route);
+
+        var draft = new DraftState(entry.Draft, saveProgress);
+        var failures = new List<(Route Route, GraphException Error)>();
+        foreach (var route in routes)
+        {
+            var outgoing = route.Rewrite ? await RewrittenCopyAsync(msg, prepared.Sender, route.Mailbox, ct) : msg;
+            try
+            {
+                var path = await DeliverOnRouteAsync(entry, outgoing, route, delivery, draft, ct);
+                if (route == normal) _known.TryRemove(key, out _);
+                else
+                {
+                    _known[key] = (route, DateTimeOffset.UtcNow + RememberRoute);
+                    logger.LogInformation(route.Rewrite
+                            ? "Mail {Id}: {Sender} kann nicht senden, Absender auf Versandpostfach {Mailbox} umgeschrieben (Antworten gehen an den ursprünglichen Absender)."
+                            : "Mail {Id}: {Sender} hat kein sendefähiges Postfach, gesendet über Versandpostfach {Mailbox} („Senden als“).",
+                        entry.Id, prepared.Sender, route.Mailbox);
+                }
+                return path;
+            }
+            catch (GraphException ex) when (!ex.IsTransient && SenderCodes.Contains(ex.Code))
+            {
+                failures.Add((route, ex));
+                if (draft.Progress is { } p)
+                {
+                    // Der Entwurf gehört zu diesem Weg und ist nicht gesendet: aufräumen, der nächste Weg beginnt neu.
+                    try { await graph.DeleteMessageAsync(p.Mailbox, p.DraftId, ct); }
+                    catch (GraphException) { /* bleibt im Entwurfsordner liegen, schadet nicht */ }
+                    await draft.SetAsync(null);
+                }
+                if (failures.Count < routes.Count)
+                    logger.LogInformation("Mail {Id}: Postfach {Mailbox} kann nicht als {Sender} senden ({Code}), versuche den nächsten Weg.",
+                        entry.Id, route.Mailbox, prepared.Sender, ex.Code);
+            }
+        }
+
+        throw NoRouteError(prepared, delivery, failures);
+    }
+
+    /// <summary>Wege in der Reihenfolge, in der sie versucht werden.</summary>
+    private static List<Route> Routes(PreparedMessage p, DeliverySettings d)
+    {
+        var routes = new List<Route> { new(p.Mailbox, false) };
+        var sending = d.SendingMailbox.Trim();
+        if (sending.Length == 0) return routes;
+        if (!Same(sending, p.Mailbox)) routes.Add(new Route(sending, false));
+        if (d.RewriteUnknownSenders && !Same(sending, p.Sender)) routes.Add(new Route(sending, true));
+        return routes;
+    }
+
+    /// <summary>Umgeschrieben wird eine Kopie, damit ein danach versuchter Weg die Mail unverändert bekommt.</summary>
+    private static async Task<MimeMessage> RewrittenCopyAsync(MimeMessage msg, string sender, string mailbox, CancellationToken ct)
+    {
+        using var ms = new MemoryStream();
+        await msg.WriteToAsync(FormatOptions.Default, ms, ct);
+        ms.Position = 0;
+        var copy = await MimeMessage.LoadAsync(MessagePreparer.Parser, ms, ct);
+        MessagePreparer.RewriteSender(copy, sender, mailbox);
+        return copy;
+    }
+
+    private static void Prefer(List<Route> routes, Func<Route, bool> match)
+    {
+        var i = routes.FindIndex(r => match(r));
+        if (i <= 0) return;
+        var r = routes[i];
+        routes.RemoveAt(i);
+        routes.Insert(0, r);
+    }
+
+    private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAccessDenied(GraphException g) => g.Code is "ErrorAccessDenied" or "AccessDenied";
+
+    /// <summary>Kein Weg hat funktioniert: Fehlermeldung mit dem, was der Administrator tun kann.</summary>
+    private static Exception NoRouteError(PreparedMessage p, DeliverySettings d, List<(Route Route, GraphException Error)> failures)
+    {
+        var last = failures[^1].Error;
+        // Nur ein Weg und der scheitert an den Rechten der Anwendung: Hinweis auf Exchange-RBAC (QueueWorker.Describe).
+        if (failures.Count == 1 && IsAccessDenied(last)) return last;
+
+        var sending = d.SendingMailbox.Trim();
+        var codes = string.Join(", ", failures.Select(f => $"{f.Route.Mailbox}{(f.Route.Rewrite ? " mit umgeschriebenem Absender" : "")}: {f.Error.Code}"));
+        string hint;
+        if (sending.Length == 0 && !Same(p.Mailbox, p.Sender))
+            hint = $"Das Postfach {p.Mailbox} darf nicht als {p.Sender} senden. Ist {p.Sender} ein Alias von {p.Mailbox}, in Exchange Online " +
+                   "Set-OrganizationConfig -SendFromAliasEnabled $true setzen; sonst „Senden als“ erteilen: " +
+                   $"Add-RecipientPermission -Identity {p.Sender} -Trustee {p.Mailbox} -AccessRights SendAs.";
+        else if (sending.Length == 0)
+            hint = $"Ist {p.Sender} eine Verteilerliste, ein Alias oder eine Adresse ohne Postfach, unter Einstellungen › Zustellung ein Versandpostfach eintragen. " +
+                   $"Für eine Verteilerliste braucht es dort „Senden als“: Add-RecipientPermission -Identity {p.Sender} -Trustee <Versandpostfach> -AccessRights SendAs. " +
+                   "Für ein Alias genügt eine Postfach-Zuordnung. Für eine Adresse ohne Postfach ein freigegebenes Postfach anlegen oder „Absender umschreiben“ einschalten.";
+        else if (failures.Any(f => f.Route.Rewrite) || failures.All(f => Same(f.Route.Mailbox, sending)))
+            hint = $"Auch das Versandpostfach {sending} selbst konnte nicht senden. Prüfen, ob es ein Postfach ist und im Exchange-Bereich der Anwendung liegt " +
+                   "(bei einer Absendergruppe: Mitglied der Gruppe).";
+        else
+            hint = $"Das Versandpostfach {sending} darf nicht im Namen von {p.Sender} senden. Für eine Verteilerliste „Senden als“ erteilen: " +
+                   $"Add-RecipientPermission -Identity {p.Sender} -Trustee {sending} -AccessRights SendAs (wirkt nach bis zu einer Stunde). " +
+                   $"Gibt es {p.Sender} gar nicht, ein freigegebenes Postfach anlegen oder „Absender umschreiben“ einschalten.";
+        return new DeliveryRejectedException($"{p.Sender} kann nicht senden ({codes}). {hint}");
+    }
+
+    private async Task<DeliveryPath> DeliverOnRouteAsync(QueueEntry entry, MimeMessage msg, Route route, DeliverySettings delivery, DraftState draft, CancellationToken ct)
+    {
         // Eine begonnene Entwurfszustellung wird immer auf diesem Weg zu Ende geführt.
-        if (entry.Draft is null)
+        if (draft.Progress is null)
         {
             using var ms = new MemoryStream();
             await msg.WriteToAsync(FormatOptions.Default, ms, ct);
             if (ms.Length <= RelayLimits.DirectSendMaxBytes)
             {
-                await graph.SendMimeAsync(prepared.Mailbox, ms.ToArray(), ct);
-                logger.LogInformation("Mail {Id} über Postfach {Mailbox} gesendet ({Size} Bytes, direkt).", entry.Id, prepared.Mailbox, ms.Length);
+                await graph.SendMimeAsync(route.Mailbox, ms.ToArray(), ct);
+                logger.LogInformation("Mail {Id} über Postfach {Mailbox} gesendet ({Size} Bytes, direkt).", entry.Id, route.Mailbox, ms.Length);
                 return DeliveryPath.Direct;
             }
             if (!delivery.LargeMessagesEnabled)
@@ -43,18 +171,18 @@ public sealed class RelayDelivery(GraphMailClient graph, SettingsStore settings,
                     $"Die Mail ist nach der Aufbereitung {ms.Length / 1024 / 1024.0:0.0} MB groß. Große Mails sind nicht aktiviert (Einstellung „Große Mails“).");
         }
 
-        await DeliverAsDraftAsync(entry, msg, prepared, saveProgress, ct);
+        await DeliverAsDraftAsync(entry, msg, route, draft, ct);
         return DeliveryPath.Draft;
     }
 
-    private async Task DeliverAsDraftAsync(QueueEntry entry, MimeMessage msg, PreparedMessage prepared, Func<DraftProgress, Task> saveProgress, CancellationToken ct)
+    private async Task DeliverAsDraftAsync(QueueEntry entry, MimeMessage msg, Route route, DraftState draft, CancellationToken ct)
     {
         var (message, attachments) = MessagePreparer.BuildDraft(msg);
-        var progress = entry.Draft;
+        var progress = draft.Progress;
 
-        if (progress is not null && progress.Mailbox != prepared.Mailbox)
+        if (progress is not null && (!Same(progress.Mailbox, route.Mailbox) || progress.Rewritten != route.Rewrite))
         {
-            // Zuordnung wurde inzwischen geändert: alten Entwurf aufräumen und neu beginnen.
+            // Zuordnung oder Weg wurde inzwischen geändert: alten Entwurf aufräumen und neu beginnen.
             await graph.DeleteMessageAsync(progress.Mailbox, progress.DraftId, ct);
             progress = null;
         }
@@ -77,9 +205,9 @@ public sealed class RelayDelivery(GraphMailClient graph, SettingsStore settings,
 
         if (progress is null)
         {
-            var draftId = await graph.CreateDraftAsync(prepared.Mailbox, message, ct);
-            progress = new DraftProgress { Mailbox = prepared.Mailbox, DraftId = draftId };
-            await saveProgress(progress);
+            var draftId = await graph.CreateDraftAsync(route.Mailbox, message, ct);
+            progress = new DraftProgress { Mailbox = route.Mailbox, DraftId = draftId, Rewritten = route.Rewrite };
+            await draft.SetAsync(progress);
         }
 
         for (var i = 0; i < attachments.Count; i++)
@@ -114,12 +242,24 @@ public sealed class RelayDelivery(GraphMailClient graph, SettingsStore settings,
                 await graph.UploadAsync(url, a.Content, ct);
             }
             progress = progress with { UploadedAttachments = [.. progress.UploadedAttachments, i] };
-            await saveProgress(progress);
+            await draft.SetAsync(progress);
         }
 
         progress = progress with { SendRequested = true };
-        await saveProgress(progress);
+        await draft.SetAsync(progress);
         await graph.SendDraftAsync(progress.Mailbox, progress.DraftId, ct);
         logger.LogInformation("Mail {Id} über Postfach {Mailbox} gesendet ({Count} Anhänge, Entwurf).", entry.Id, progress.Mailbox, attachments.Count);
+    }
+
+    /// <summary>Aktueller Entwurfsstand dieser Zustellung, jede Änderung wird sofort gespeichert.</summary>
+    private sealed class DraftState(DraftProgress? progress, Func<DraftProgress?, Task> save)
+    {
+        public DraftProgress? Progress { get; private set; } = progress;
+
+        public Task SetAsync(DraftProgress? p)
+        {
+            Progress = p;
+            return save(p);
+        }
     }
 }

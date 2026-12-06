@@ -164,7 +164,7 @@ public static class AdminApi
                 redirectUri = setup.Options.RedirectUri,
                 notice = setup.Notice,
                 configured = s.Graph.IsConfigured,
-                defaults = new { groupAddress = s.Graph.SenderGroup, allMailboxes = s.Graph.AllMailboxes, allowLargeMessages = s.Delivery.LargeMessagesEnabled },
+                defaults = new { groupAddress = s.Graph.SenderGroup, allMailboxes = s.Graph.AllMailboxes, allowLargeMessages = s.Delivery.LargeMessagesEnabled, sendingMailbox = s.Delivery.SendingMailbox },
                 current = !s.Graph.IsConfigured ? null : new
                 {
                     s.Graph.TenantId,
@@ -172,6 +172,7 @@ public static class AdminApi
                     s.Graph.SenderGroup,
                     s.Graph.AllMailboxes,
                     largeMessages = s.Delivery.LargeMessagesEnabled,
+                    sendingMailbox = s.Delivery.SendingMailbox,
                     certificate = CertificateStore.Describe(s.Graph.CertificateThumbprint),
                 },
                 job = job is null ? null : new

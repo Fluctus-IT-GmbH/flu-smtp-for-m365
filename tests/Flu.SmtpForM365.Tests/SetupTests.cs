@@ -33,12 +33,28 @@ public sealed class FakeMicrosoft365 : HttpMessageHandler
     /// <summary>So oft antwortet „Anwendung anlegen“ mit 403, wie direkt nach einer neuen Zustimmung.</summary>
     public int ForbiddenApplicationCalls { get; set; }
 
+    /// <summary>„Anwendung anlegen“ antwortet mit 403, solange das erste Token nach der Zustimmung benutzt wird.</summary>
+    public bool ForbiddenUntilTokenRefresh { get; set; }
+
     // Zustand in Exchange Online
     public Dictionary<string, JsonObject> Groups { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<JsonObject> ExoServicePrincipals { get; } = [];
     public List<JsonObject> Scopes { get; } = [];
     public List<JsonObject> Assignments { get; } = [];
     public List<string> Cmdlets { get; } = [];
+
+    /// <summary>Weitere Empfänger (Postfächer, Verteilerlisten) für Get-Recipient.</summary>
+    public Dictionary<string, JsonObject> Recipients { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Vergebene „Senden als“-Rechte: (Empfänger, Berechtigter).</summary>
+    public List<(string Identity, string Trustee)> SendAs { get; } = [];
+
+    public static JsonObject Recipient(string address, string type) => new()
+    {
+        ["PrimarySmtpAddress"] = address,
+        ["RecipientTypeDetails"] = type,
+        ["DisplayName"] = address,
+    };
     private int _assignmentCounter;
 
     public IEnumerable<JsonObject> CmdletCalls(string name) =>
@@ -57,7 +73,7 @@ public sealed class FakeMicrosoft365 : HttpMessageHandler
         return request.RequestUri.Host switch
         {
             "login.test" => Login(url, body),
-            "graph.test" => Graph(request.Method, url, body),
+            "graph.test" => Graph(request.Method, url, body, request.Headers.Authorization?.Parameter),
             "exo.test" => Exchange(body),
             _ => new HttpResponseMessage(HttpStatusCode.NotFound),
         };
@@ -80,19 +96,30 @@ public sealed class FakeMicrosoft365 : HttpMessageHandler
                 return Json(HttpStatusCode.BadRequest, """{"error":"invalid_grant","error_description":"AADSTS50148: PKCE stimmt nicht."}""");
             return Json(HttpStatusCode.OK, new JsonObject
             {
-                ["access_token"] = Jwt(new { tid = Tenant, upn = Admin }),
+                ["access_token"] = Jwt(new { tid = Tenant, upn = Admin, scp = "User.Read" }),
                 ["id_token"] = Jwt(new { tid = Tenant, preferred_username = Admin }),
                 ["refresh_token"] = "rt-1",
             }.ToJsonString());
         }
-        if (url.EndsWith($"/{Tenant}/oauth2/v2.0/token") && form["grant_type"] == "refresh_token" && form["refresh_token"] == "rt-1")
+        if (url.EndsWith($"/{Tenant}/oauth2/v2.0/token") && form["grant_type"] == "refresh_token" && form["refresh_token"] is "rt-1" or "rt-2")
+        {
+            if (form["scope"]!.Contains("graph.test"))
+                return Json(HttpStatusCode.OK, new JsonObject
+                {
+                    ["access_token"] = Jwt(new { tid = Tenant, upn = Admin, scp = "Application.ReadWrite.All User.Read", refreshed = true }),
+                    ["refresh_token"] = "rt-2",
+                }.ToJsonString());
             return Json(HttpStatusCode.OK, """{"access_token":"exo-token","refresh_token":"rt-2"}""");
+        }
         return Json(HttpStatusCode.BadRequest, """{"error":"invalid_request","error_description":"unbekannt"}""");
     }
 
-    private HttpResponseMessage Graph(HttpMethod method, string url, string body)
+    private HttpResponseMessage Graph(HttpMethod method, string url, string body, string? token)
     {
         var path = url["https://graph.test/v1.0/".Length..];
+        if (method == HttpMethod.Post && path == "applications" && ForbiddenUntilTokenRefresh &&
+            SetupHttp.JwtPayload(token ?? "")["refreshed"] is null)
+            return Json(HttpStatusCode.Forbidden, """{"error":{"code":"Authorization_RequestDenied","message":"Insufficient privileges to complete the operation."}}""");
         if (method == HttpMethod.Get && path.StartsWith("applications(appId="))
             return App is not null && path.Contains(App["appId"]!.GetValue<string>()) ? Json(HttpStatusCode.OK, App.ToJsonString()) : NotFound();
         if (method == HttpMethod.Get && path.StartsWith("applications?$filter="))
@@ -166,6 +193,38 @@ public sealed class FakeMicrosoft365 : HttpMessageHandler
                 result.Add(JsonNode.Parse(g.ToJsonString()));
                 break;
             }
+            case "Get-DistributionGroupMember":
+            {
+                var g = Groups[p["Identity"]!.GetValue<string>()];
+                foreach (var m in g["Members"]?.AsArray() ?? [])
+                    result.Add(new JsonObject { ["PrimarySmtpAddress"] = m!.GetValue<string>() });
+                break;
+            }
+            case "Add-DistributionGroupMember":
+            {
+                var g = Groups[p["Identity"]!.GetValue<string>()];
+                var members = g["Members"]?.AsArray() ?? [];
+                members.Add(p["Member"]!.GetValue<string>());
+                g["Members"] = JsonNode.Parse(members.ToJsonString());
+                break;
+            }
+            case "Get-Recipient":
+            {
+                var address = p["Filter"]!.GetValue<string>().Split('\'')[1]["smtp:".Length..];
+                if (Recipients.TryGetValue(address, out var r) || Groups.TryGetValue(address, out r)) result.Add(JsonNode.Parse(r.ToJsonString()));
+                break;
+            }
+            case "Get-RecipientPermission":
+            {
+                var identity = p["Identity"]!.GetValue<string>();
+                var trustee = p["Trustee"]!.GetValue<string>();
+                if (SendAs.Contains((identity, trustee)))
+                    result.Add(new JsonObject { ["Identity"] = identity, ["Trustee"] = trustee, ["AccessRights"] = new JsonArray("SendAs") });
+                break;
+            }
+            case "Add-RecipientPermission":
+                SendAs.Add((p["Identity"]!.GetValue<string>(), p["Trustee"]!.GetValue<string>()));
+                break;
             case "Get-ServicePrincipal":
                 foreach (var sp in ExoServicePrincipals) result.Add(JsonNode.Parse(sp.ToJsonString()));
                 break;
@@ -342,7 +401,8 @@ public class SetupTests
         var job = await h.RunAsync(NewGroup);
 
         Assert.True(job.State == JobState.Succeeded, string.Join("\n", job.Steps.Select(s => $"{s.Key}: {s.State} {s.Detail}")));
-        Assert.All(job.Steps, s => Assert.Equal(StepState.Done, s.State));
+        Assert.All(job.Steps.Where(s => s.Key != "sendas"), s => Assert.Equal(StepState.Done, s.State));
+        Assert.Equal(StepState.Skipped, job.Step("sendas").State);
         Assert.Equal(FakeMicrosoft365.Admin, job.Admin);
 
         // Anwendung ohne API-Berechtigungen, nur mit Zertifikat
@@ -383,6 +443,54 @@ public class SetupTests
         // Aufräumen und Prüfung
         Assert.True(h.M365.SetupAppDeleted);
         Assert.Equal(1, h.RelayTokens.Calls);
+    }
+
+    [Fact]
+    public async Task SendingMailboxJoinsTheGroupAndGetsSendAsForDistributionLists()
+    {
+        using var h = new SetupHarness();
+        h.M365.Recipients["versand@firma.de"] = FakeMicrosoft365.Recipient("versand@firma.de", "SharedMailbox");
+        h.M365.Recipients["info@firma.de"] = FakeMicrosoft365.Recipient("info@firma.de", "MailUniversalDistributionGroup");
+        var request = NewGroup with { SendingMailbox = "versand@firma.de", SendAsAddresses = ["info@firma.de", "fehlt@firma.de"] };
+
+        var job = await h.RunAsync(request);
+
+        Assert.True(job.State == JobState.Succeeded, string.Join("\n", job.Steps.Select(s => $"{s.Key}: {s.State} {s.Detail}")));
+        Assert.Contains("versand@firma.de", h.M365.CmdletCalls("New-DistributionGroup").Single()["Members"]!.AsArray().Select(m => m!.GetValue<string>()));
+        Assert.Equal([("info@firma.de", "versand@firma.de")], h.M365.SendAs);
+        var step = job.Step("sendas");
+        Assert.Equal(StepState.Warning, step.State);
+        Assert.Contains("fehlt@firma.de", step.Detail);
+        Assert.Contains("Absender umschreiben", step.Detail);
+        Assert.Equal("versand@firma.de", h.Settings.Current.Delivery.SendingMailbox);
+
+        // Zweiter Lauf mit vorhandener Gruppe: nichts doppelt
+        var again = await h.RunAsync(request with { CreateGroup = false, Members = [], SendAsAddresses = ["info@firma.de"] });
+        Assert.True(again.State == JobState.Succeeded, string.Join("\n", again.Steps.Select(s => $"{s.Key}: {s.State} {s.Detail}")));
+        Assert.Single(h.M365.SendAs);
+        Assert.Empty(h.M365.CmdletCalls("Add-DistributionGroupMember"));
+        Assert.Contains("Bereits vorhanden für: info@firma.de", again.Step("sendas").Detail);
+    }
+
+    [Fact]
+    public async Task MissingSendingMailboxStopsWithAdvice()
+    {
+        using var h = new SetupHarness();
+        var job = await h.RunAsync(new SetupRequest { AllMailboxes = true, SendingMailbox = "versand@firma.de", SendAsAddresses = ["info@firma.de"] });
+
+        Assert.Equal(JobState.Failed, job.State);
+        Assert.Equal(StepState.Error, job.Step("sendas").State);
+        Assert.Contains("freigegebenes Postfach", job.Step("sendas").Detail);
+        Assert.Equal("", h.Settings.Current.Delivery.SendingMailbox);
+    }
+
+    [Fact]
+    public void SendAsNeedsASendingMailbox()
+    {
+        var errors = SetupService.Validate(new SetupRequest { AllMailboxes = true, SendAsAddresses = ["info@firma.de"] });
+        Assert.Contains(errors, e => e.Contains("Versandpostfach"));
+        Assert.NotEmpty(SetupService.Validate(new SetupRequest { AllMailboxes = true, SendingMailbox = "kein postfach" }));
+        Assert.Empty(SetupService.Validate(new SetupRequest { AllMailboxes = true, SendingMailbox = "versand@firma.de", SendAsAddresses = ["info@firma.de"] }));
     }
 
     [Fact]
@@ -535,6 +643,18 @@ public class SetupTests
 
         Assert.True(job.State == JobState.Succeeded, string.Join("\n", job.Steps.Select(s => $"{s.Key}: {s.State} {s.Detail}")));
         Assert.Equal(3, h.M365.Calls.Count(c => c.Method == HttpMethod.Post && c.Url.EndsWith("/v1.0/applications")));
+    }
+
+    [Fact]
+    public async Task ForbiddenWithFirstTokenGetsFreshToken()
+    {
+        using var h = new SetupHarness();
+        h.M365.ForbiddenUntilTokenRefresh = true;
+        var job = await h.RunAsync(NewGroup);
+
+        Assert.True(job.State == JobState.Succeeded, string.Join("\n", job.Steps.Select(s => $"{s.Key}: {s.State} {s.Detail}")));
+        Assert.Contains(h.M365.Calls, c => c.Url.EndsWith($"/{FakeMicrosoft365.Tenant}/oauth2/v2.0/token") && c.Body.Contains("graph.test"));
+        Assert.Equal(2, h.M365.Calls.Count(c => c.Method == HttpMethod.Post && c.Url.EndsWith("/v1.0/applications")));
     }
 
     [Fact]

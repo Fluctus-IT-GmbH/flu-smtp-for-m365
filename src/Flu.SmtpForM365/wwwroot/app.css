@@ -130,6 +130,8 @@ textarea { resize: vertical; font-family: Consolas, 'Cascadia Mono', monospace; 
 input:hover, textarea:hover { border-color: var(--fx-blau-hell); }
 input:focus, textarea:focus { border-color: var(--fx-blau); background: var(--fx-weiss); outline: none; }
 input.invalid { border-color: var(--fx-signalrot); }
+.setup-subhead { margin: 18px 0 8px; font-size: 15px; }
+.setup-subhead .meta { font-weight: 400; }
 .fields-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; }
 .fields-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 24px; }
 .fields-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 24px; margin-top: 8px; }

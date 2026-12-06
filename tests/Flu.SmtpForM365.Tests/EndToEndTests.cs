@@ -30,13 +30,26 @@ public sealed class FakeGraphHandler : HttpMessageHandler
     /// <summary>Optional: eigene Antwort für sendMail (z. B. 429 oder 403).</summary>
     public Func<HttpResponseMessage>? SendMailResponse { get; set; }
 
+    /// <summary>
+    /// Optional: Antwort je Postfach für sendMail, Entwurf anlegen und Entwurf senden (null = normale Antwort).
+    /// Parameter: Postfach aus der Adresse, letzter Pfadteil, aufgezeichnete Anfrage.
+    /// </summary>
+    public Func<string, string, RecordedRequest, HttpResponseMessage?>? MailboxResponse { get; set; }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(ct);
         var range = request.Content?.Headers.ContentRange?.ToString();
-        Requests.Enqueue(new RecordedRequest(request.Method, request.RequestUri!, body, request.Headers.Authorization?.ToString(), range));
+        var recorded = new RecordedRequest(request.Method, request.RequestUri!, body, request.Headers.Authorization?.ToString(), range);
+        Requests.Enqueue(recorded);
 
         var path = request.RequestUri!.AbsolutePath;
+        var segments = request.RequestUri.Segments.Select(s => Uri.UnescapeDataString(s.TrimEnd('/'))).ToArray();
+        var users = Array.IndexOf(segments, "users");
+        if (MailboxResponse is not null && users >= 0 && users + 1 < segments.Length && request.Method == HttpMethod.Post &&
+            segments[^1] is "sendMail" or "send" or "messages" &&
+            MailboxResponse(segments[users + 1], segments[^1], recorded) is { } custom)
+            return custom;
         if (request.RequestUri.Host == "upload.test") return Json(HttpStatusCode.OK, "{}");
         if (path.EndsWith("/sendMail")) return SendMailResponse?.Invoke() ?? new HttpResponseMessage(HttpStatusCode.Accepted);
         if (path.EndsWith("/createUploadSession")) return Json(HttpStatusCode.Created, """{"uploadUrl":"https://upload.test/session1"}""");
@@ -282,6 +295,118 @@ public class EndToEndTests
         Assert.Contains("RBAC", e.LastError);
         Assert.Single(Directory.GetFiles(h.Paths.FailedDirectory, "*.eml"));
         Assert.Single(h.Graph.Requests); // keine Benachrichtigung, weil abgeschaltet
+    }
+
+    private static MimeMessage MailFrom(string name, string address, int attachmentBytes = 0)
+    {
+        var msg = Mail("Von " + address, attachmentBytes);
+        msg.From.Clear();
+        msg.From.Add(new MailboxAddress(name, address));
+        return msg;
+    }
+
+    private static HttpResponseMessage GraphError(HttpStatusCode status, string code) =>
+        FakeGraphHandler.Json(status, $$$"""{"error":{"code":"{{{code}}}","message":"{{{code}}}"}}""");
+
+    private static MimeMessage Sent(RecordedRequest r) => MimeMessage.Load(new MemoryStream(Convert.FromBase64String(r.Text)));
+
+    private static RelaySettings WithSendingMailbox(RelaySettings s, bool rewrite = false, bool large = false) =>
+        s with { Delivery = s.Delivery with { SendingMailbox = "versand@firma.de", RewriteUnknownSenders = rewrite, LargeMessagesEnabled = large, MaxMessageSizeMb = 10 } };
+
+    [Fact]
+    public async Task DistributionListSendsViaSendingMailboxAndRemembersTheWay()
+    {
+        await using var h = new RelayHarness(s => WithSendingMailbox(s));
+        h.Graph.MailboxResponse = (mailbox, _, _) => mailbox == "info@firma.de" ? GraphError(HttpStatusCode.NotFound, "ErrorInvalidUser") : null;
+        await h.StartAsync();
+
+        await h.SendAsync(MailFrom("Info", "info@firma.de"));
+        await RelayHarness.WaitUntil(() => h.Stats.SentCount == 1, "Mail nicht zugestellt");
+
+        var reqs = h.Graph.Requests.ToList();
+        Assert.Equal(2, reqs.Count);
+        Assert.Equal("/v1.0/users/info%40firma.de/sendMail", reqs[0].Uri.AbsolutePath);
+        Assert.Equal("/v1.0/users/versand%40firma.de/sendMail", reqs[1].Uri.AbsolutePath);
+        Assert.Equal("info@firma.de", Sent(reqs[1]).From.Mailboxes.Single().Address); // „Senden als“: Absender bleibt
+
+        await h.SendAsync(MailFrom("Info", "info@firma.de"));
+        await RelayHarness.WaitUntil(() => h.Stats.SentCount == 2, "Zweite Mail nicht zugestellt");
+        Assert.Equal(3, h.Graph.Requests.Count); // der funktionierende Weg wird gemerkt
+        Assert.Equal("/v1.0/users/versand%40firma.de/sendMail", h.Graph.Requests.Last().Uri.AbsolutePath);
+    }
+
+    [Fact]
+    public async Task SenderWithoutMailboxIsRewrittenWhenSwitchedOn()
+    {
+        await using var h = new RelayHarness(s => WithSendingMailbox(s, rewrite: true));
+        h.Graph.MailboxResponse = (mailbox, _, r) => mailbox switch
+        {
+            "apps@firma.de" => GraphError(HttpStatusCode.NotFound, "ErrorInvalidUser"),
+            "versand@firma.de" when Sent(r).From.Mailboxes.Single().Address != "versand@firma.de" => GraphError(HttpStatusCode.Forbidden, "ErrorSendAsDenied"),
+            _ => null,
+        };
+        await h.StartAsync();
+
+        await h.SendAsync(MailFrom("Anwendung", "apps@firma.de"));
+        await RelayHarness.WaitUntil(() => h.Stats.SentCount == 1, "Mail nicht zugestellt");
+
+        var reqs = h.Graph.Requests.ToList();
+        Assert.Equal(3, reqs.Count);
+        var sent = Sent(reqs[2]);
+        var from = sent.From.Mailboxes.Single();
+        Assert.Equal("versand@firma.de", from.Address);
+        Assert.Equal("Anwendung (apps@firma.de)", from.Name);
+        Assert.Equal("apps@firma.de", sent.ReplyTo.Mailboxes.Single().Address);
+        Assert.Contains("apps@firma.de", sent.Headers["X-Original-From"]);
+    }
+
+    [Fact]
+    public async Task DistributionListWithoutSendingMailboxFailsWithHint()
+    {
+        await using var h = new RelayHarness();
+        h.Graph.MailboxResponse = (_, _, _) => GraphError(HttpStatusCode.NotFound, "ErrorInvalidUser");
+        await h.StartAsync();
+
+        await h.SendAsync(MailFrom("Info", "info@firma.de"));
+        await RelayHarness.WaitUntil(() => h.Stats.FailedCount == 1, "Mail nicht als fehlgeschlagen markiert");
+
+        var e = Assert.Single(h.Queue.Snapshot());
+        Assert.Contains("Versandpostfach", e.LastError);
+        Assert.Contains("Add-RecipientPermission", e.LastError);
+        Assert.Single(h.Graph.Requests);
+    }
+
+    [Fact]
+    public async Task SendAsDeniedForSendingMailboxNamesThePermission()
+    {
+        await using var h = new RelayHarness(s => WithSendingMailbox(s));
+        h.Graph.MailboxResponse = (mailbox, _, _) => mailbox == "info@firma.de"
+            ? GraphError(HttpStatusCode.NotFound, "ErrorInvalidUser")
+            : GraphError(HttpStatusCode.Forbidden, "ErrorSendAsDenied");
+        await h.StartAsync();
+
+        await h.SendAsync(MailFrom("Info", "info@firma.de"));
+        await RelayHarness.WaitUntil(() => h.Stats.FailedCount == 1, "Mail nicht als fehlgeschlagen markiert");
+
+        var e = Assert.Single(h.Queue.Snapshot());
+        Assert.Contains("-Identity info@firma.de -Trustee versand@firma.de -AccessRights SendAs", e.LastError);
+    }
+
+    [Fact]
+    public async Task LargeMailFallsBackAndCleansUpTheFirstDraft()
+    {
+        await using var h = new RelayHarness(s => WithSendingMailbox(s, large: true));
+        h.Graph.MailboxResponse = (mailbox, last, _) => mailbox == "info@firma.de" && last == "send" ? GraphError(HttpStatusCode.Forbidden, "ErrorSendAsDenied") : null;
+        await h.StartAsync();
+
+        await h.SendAsync(MailFrom("Info", "info@firma.de", 4 * 1024 * 1024));
+        await RelayHarness.WaitUntil(() => h.Stats.SentCount == 1, "Mail nicht zugestellt", 30);
+
+        var reqs = h.Graph.Requests.ToList();
+        Assert.Contains(reqs, r => r.Method == HttpMethod.Delete && r.Uri.AbsolutePath == "/v1.0/users/info%40firma.de/messages/draft1");
+        Assert.Contains(reqs, r => r.Method == HttpMethod.Post && r.Uri.AbsolutePath == "/v1.0/users/versand%40firma.de/messages");
+        Assert.Equal("/v1.0/users/versand%40firma.de/messages/draft1/send", reqs.Last().Uri.AbsolutePath);
+        Assert.Equal((0, 0), h.Queue.Counts());
     }
 }
 
