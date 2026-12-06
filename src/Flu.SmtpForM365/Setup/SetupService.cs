@@ -429,7 +429,7 @@ public sealed class SetupService : IDisposable
                 catch (SetupException ex)
                 {
                     Warn(job, current, "Konnte nicht entfernt werden: " + ex.Message +
-                                       " Bitte in Entra ID unter Unternehmensanwendungen „Fluctus SMTP for Microsoft 365 – Einrichtung“ löschen.");
+                                       " Bitte in Entra ID unter Unternehmensanwendungen „Fluctus SMTP – Einrichtung“ löschen.");
                 }
             }
             else Skip(job, current, "Bleibt bestehen. Sie hat nur delegierte Rechte und kann nichts ohne Anmeldung eines Administrators.");

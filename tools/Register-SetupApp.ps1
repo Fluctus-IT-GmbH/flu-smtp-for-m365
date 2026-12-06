@@ -22,7 +22,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string] $DisplayName = 'Fluctus SMTP for Microsoft 365 – Einrichtung',
+    [string] $DisplayName = 'Fluctus SMTP – Einrichtung',
     [string] $TenantId,
     [string] $GitHubRepository,
     [string] $MarketingUrl = 'https://github.com/SvenBalje/flu-smtp-for-m365',
