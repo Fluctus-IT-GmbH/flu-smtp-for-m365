@@ -19,11 +19,15 @@
 .PARAMETER SenderGroup
     E-Mail-Adresse einer E-Mail-aktivierten Sicherheitsgruppe. Nur über Postfächer in dieser Gruppe darf das Relay senden.
 
+.PARAMETER AllMailboxes
+    Keine Absendergruppe: Das Relay darf über jedes Postfach senden (Exchange-RBAC ohne Bereich).
+    Bitte dann in der Verwaltung erlaubte Absender eintragen (z. B. @firma.de). Nicht zusammen mit -SenderGroup.
+
 .PARAMETER AllowList
     IP-Adressen oder Netze (CIDR), die Mails einliefern dürfen, z. B. "192.168.10.25","192.168.20.0/24".
 
 .PARAMETER AllowLargeMessages
-    Mails über ca. 3 MB erlauben. Vergibt zusätzlich "Application Mail.ReadWrite" (ebenfalls nur für die Gruppe).
+    Mails über ca. 3 MB erlauben. Vergibt zusätzlich "Application Mail.ReadWrite" (im selben Bereich wie das Senden).
 
 .PARAMETER SkipMicrosoft365
     Nur Programm und Dienst installieren oder aktualisieren, Entra ID und Exchange nicht anfassen.
@@ -52,6 +56,7 @@
 param(
     [string]   $TenantId,
     [string]   $SenderGroup,
+    [switch]   $AllMailboxes,
     [string[]] $AllowList,
     [int]      $Port = 25,
     [switch]   $AllowLargeMessages,
@@ -111,8 +116,11 @@ if ($RequireSignature -and -not $Microsoft365Only) {
     Write-Ok "Signatur gültig: $($sig.SignerCertificate.Subject)"
 }
 
-if (-not $SkipMicrosoft365 -and -not $RenewCertificate -and -not (Test-Path $ConfigFile) -and -not $SenderGroup) {
-    throw 'Für die Ersteinrichtung bitte -SenderGroup angeben (E-Mail-aktivierte Sicherheitsgruppe mit den Absenderpostfächern).'
+if ($AllMailboxes -and $SenderGroup) {
+    throw '-AllMailboxes und -SenderGroup schließen sich aus.'
+}
+if (-not $SkipMicrosoft365 -and -not $RenewCertificate -and -not (Test-Path $ConfigFile) -and -not $SenderGroup -and -not $AllMailboxes) {
+    throw 'Für die Ersteinrichtung bitte -SenderGroup (E-Mail-aktivierte Sicherheitsgruppe mit den Absenderpostfächern) oder -AllMailboxes angeben.'
 }
 
 # ---------------------------------------------------------------- Programmdateien und Dienst
@@ -276,19 +284,13 @@ if (-not $SkipMicrosoft365) {
     Set-Cfg $config.graph 'certificateThumbprint' $cert.Thumbprint
 
     # ------------------------------------------------------------ Exchange-RBAC
-    Write-Step 'Rechte über Exchange-RBAC (nur Postfächer der Gruppe)'
+    if (-not $AllMailboxes -and -not $SenderGroup -and (Get-Cfg $config.graph 'allMailboxes')) { $AllMailboxes = [switch]$true }
+    if ($AllMailboxes) { Write-Step 'Rechte über Exchange-RBAC (alle Postfächer, ohne Bereich)' }
+    else { Write-Step 'Rechte über Exchange-RBAC (nur Postfächer der Gruppe)' }
     Import-Module ExchangeOnlineManagement
     $exo = @{ ShowBanner = $false }
     if ($TenantId) { $exo.Organization = $TenantId }
     Connect-ExchangeOnline @exo
-
-    if (-not $SenderGroup) { $SenderGroup = Get-Cfg $config.graph 'senderGroup' }
-    if (-not $SenderGroup) { throw 'Bitte -SenderGroup angeben.' }
-    $group = Get-DistributionGroup -Identity $SenderGroup -ErrorAction Stop
-    if ($group.RecipientTypeDetails -ne 'MailUniversalSecurityGroup') {
-        Write-Warn "„$SenderGroup“ ist keine E-Mail-aktivierte Sicherheitsgruppe ($($group.RecipientTypeDetails)). Empfohlen ist eine Sicherheitsgruppe."
-    }
-    Write-Ok "Gruppe: $($group.DisplayName) ($($group.PrimarySmtpAddress))"
 
     $exoSp = Get-ServicePrincipal -Identity $sp.Id -ErrorAction SilentlyContinue
     if (-not $exoSp) {
@@ -296,34 +298,61 @@ if (-not $SkipMicrosoft365) {
         Write-Ok 'Dienstprinzipal in Exchange Online angelegt.'
     }
 
-    $scopeName = "Fluctus SMTP for Microsoft 365 $env:COMPUTERNAME"
-    $filter = "MemberOfGroup -eq '$($group.DistinguishedName)'"
-    $scope = Get-ManagementScope -Identity $scopeName -ErrorAction SilentlyContinue
-    if (-not $scope) {
-        $scope = New-ManagementScope -Name $scopeName -RecipientRestrictionFilter $filter
-        Write-Ok "Verwaltungsbereich „$scopeName“ angelegt."
-    } elseif ($scope.RecipientFilter -ne $filter) {
-        Set-ManagementScope -Identity $scopeName -RecipientRestrictionFilter $filter
-        Write-Ok 'Verwaltungsbereich auf die Gruppe aktualisiert.'
+    $scopeName = $null
+    if (-not $AllMailboxes) {
+        if (-not $SenderGroup) { $SenderGroup = Get-Cfg $config.graph 'senderGroup' }
+        if (-not $SenderGroup) { throw 'Bitte -SenderGroup oder -AllMailboxes angeben.' }
+        $group = Get-DistributionGroup -Identity $SenderGroup -ErrorAction Stop
+        if ($group.RecipientTypeDetails -ne 'MailUniversalSecurityGroup') {
+            Write-Warn "„$SenderGroup“ ist keine E-Mail-aktivierte Sicherheitsgruppe ($($group.RecipientTypeDetails)). Empfohlen ist eine Sicherheitsgruppe."
+        }
+        Write-Ok "Gruppe: $($group.DisplayName) ($($group.PrimarySmtpAddress))"
+
+        $scopeName = "Fluctus SMTP for Microsoft 365 $env:COMPUTERNAME"
+        $filter = "MemberOfGroup -eq '$($group.DistinguishedName)'"
+        $scope = Get-ManagementScope -Identity $scopeName -ErrorAction SilentlyContinue
+        if (-not $scope) {
+            $scope = New-ManagementScope -Name $scopeName -RecipientRestrictionFilter $filter
+            Write-Ok "Verwaltungsbereich „$scopeName“ angelegt."
+        } elseif ($scope.RecipientFilter -ne $filter) {
+            Set-ManagementScope -Identity $scopeName -RecipientRestrictionFilter $filter
+            Write-Ok 'Verwaltungsbereich auf die Gruppe aktualisiert.'
+        }
+    } else {
+        Write-Warn 'Das Relay darf über jedes Postfach senden. Bitte in der Verwaltung erlaubte Absender eintragen (z. B. @firma.de).'
     }
 
+    $ourRoles = @('Application Mail.Send', 'Application Mail.ReadWrite')
     $roles = @('Application Mail.Send')
     $largeEnabled = [bool](Get-Cfg $config.delivery 'largeMessagesEnabled')
-    if ($AllowLargeMessages -or $largeEnabled) { $roles += 'Application Mail.ReadWrite' }
+    if ($AllowLargeMessages -or $largeEnabled) {
+        $roles += 'Application Mail.ReadWrite'
+        if ($AllMailboxes) { Write-Warn 'Große Mails: Das Relay darf damit alle Postfächer lesen und ändern (Mail.ReadWrite).' }
+    }
     $assigned = @(Get-ManagementRoleAssignment -RoleAssignee $exoSp.Identity -ErrorAction SilentlyContinue)
+    $sameScope = { param($a) if ($scopeName) { $a.CustomResourceScope -eq $scopeName } else { -not $a.CustomResourceScope } }
     foreach ($role in $roles) {
-        if (-not ($assigned | Where-Object { $_.Role -eq $role -and $_.CustomResourceScope -eq $scopeName })) {
-            New-ManagementRoleAssignment -App $exoSp.Identity -Role $role -CustomResourceScope $scopeName | Out-Null
-            Write-Ok "Rolle „$role“ für den Bereich vergeben."
+        if (-not ($assigned | Where-Object { $_.Role -eq $role -and (& $sameScope $_) })) {
+            $assign = @{ App = $exoSp.Identity; Role = $role }
+            if ($scopeName) { $assign.CustomResourceScope = $scopeName }
+            New-ManagementRoleAssignment @assign | Out-Null
+            Write-Ok "Rolle „$role“ vergeben."
         } else {
             Write-Ok "Rolle „$role“ ist bereits vergeben."
         }
     }
-    foreach ($extra in $assigned | Where-Object { $_.Role -notin $roles }) {
+    # Beim Wechsel zwischen Gruppe und allen Postfächern die Rechte mit dem alten Bereich entfernen.
+    foreach ($old in $assigned | Where-Object { $_.Role -in $ourRoles -and -not (& $sameScope $_) }) {
+        Remove-ManagementRoleAssignment -Identity $old.Name -Confirm:$false
+        $oldScope = if ($old.CustomResourceScope) { $old.CustomResourceScope } else { 'alle Postfächer' }
+        Write-Ok "Alte Rolle „$($old.Role)“ ($oldScope) entfernt."
+    }
+    foreach ($extra in $assigned | Where-Object { $_.Role -notin $ourRoles }) {
         Write-Warn "Zusätzliche Rolle gefunden: $($extra.Role) ($($extra.CustomResourceScope)). Bitte prüfen, ob sie nötig ist."
     }
 
-    Set-Cfg $config.graph 'senderGroup' $SenderGroup
+    if ($AllMailboxes) { Set-Cfg $config.graph 'senderGroup' '' } else { Set-Cfg $config.graph 'senderGroup' $SenderGroup }
+    Set-Cfg $config.graph 'allMailboxes' ([bool]$AllMailboxes)
     Write-Note 'Hinweis: Neue RBAC-Rechte können bis zu 2 Stunden brauchen, bis Exchange sie überall anwendet.'
 
     Disconnect-ExchangeOnline -Confirm:$false | Out-Null

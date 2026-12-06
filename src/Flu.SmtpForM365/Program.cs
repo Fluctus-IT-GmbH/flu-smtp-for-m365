@@ -66,6 +66,7 @@ if (!disableAuth)
 }
 
 builder.Services.AddSingleton(paths);
+builder.Services.AddSingleton<AdminAccess>();
 builder.Services.AddSingleton(relayLog);
 builder.Services.AddSingleton<SettingsStore>();
 builder.Services.AddSingleton<MailQueue>();
@@ -111,6 +112,7 @@ else
     app.Logger.LogWarning("Entwicklungsmodus: Die Anmeldung an der Verwaltung ist abgeschaltet.");
 }
 app.MapAdminApi(requireAuth: !disableAuth);
+app.Services.GetRequiredService<AdminAccess>().LogConfiguration();
 
 app.Logger.LogInformation("Fluctus SMTP for Microsoft 365 {Version} startet. Daten: {Dir}. Verwaltung: http://localhost:{Port}/",
     AdminApi.Version, paths.DataDirectory, webPort);

@@ -27,6 +27,12 @@ public sealed record SetupOptions
 /// <summary>Was der Administrator im Assistenten auswählt.</summary>
 public sealed record SetupRequest
 {
+    /// <summary>
+    /// Keine Absendergruppe: Exchange-RBAC ohne Bereich, das Relay darf über jedes Postfach senden.
+    /// Die Gruppenangaben werden dann ignoriert. Eingrenzen lässt sich weiter über „erlaubte Absender“.
+    /// </summary>
+    public bool AllMailboxes { get; init; }
+
     /// <summary>Adresse einer vorhandenen Gruppe oder der neuen Gruppe.</summary>
     public string GroupAddress { get; init; } = "";
 

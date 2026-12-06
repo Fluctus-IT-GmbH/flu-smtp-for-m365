@@ -24,6 +24,16 @@ public static class AdminApi
         var api = app.MapGroup("/api");
         if (requireAuth) api.RequireAuthorization(WebSecurity.AdminPolicy);
 
+        // Für die Meldung „Kein Zugriff“: wer angemeldet ist und welche Gruppen zählen. Braucht nur eine Windows-Anmeldung.
+        var access = app.MapGet("/api/access", (HttpContext ctx, AdminAccess admins) => new
+        {
+            name = ctx.User.Identity?.Name ?? "Entwicklungsmodus",
+            isAdmin = !requireAuth || admins.IsRelayAdmin(ctx.User),
+            unelevatedAdministrator = AdminAccess.IsUnelevatedAdministrator(ctx.User),
+            groups = admins.AllGroups,
+        });
+        if (requireAuth) access.RequireAuthorization();
+
         api.MapGet("/me", (HttpContext ctx) => new { name = ctx.User.Identity?.Name ?? "Entwicklungsmodus" });
 
         api.MapGet("/status", (AppPaths paths, SettingsStore settings, MailQueue queue, RelayStats stats,
@@ -141,7 +151,7 @@ public static class AdminApi
                 redirectUri = setup.Options.RedirectUri,
                 notice = setup.Notice,
                 configured = s.Graph.IsConfigured,
-                defaults = new { groupAddress = s.Graph.SenderGroup, allowLargeMessages = s.Delivery.LargeMessagesEnabled },
+                defaults = new { groupAddress = s.Graph.SenderGroup, allMailboxes = s.Graph.AllMailboxes, allowLargeMessages = s.Delivery.LargeMessagesEnabled },
                 job = job is null ? null : new
                 {
                     job.Id,

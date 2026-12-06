@@ -27,6 +27,8 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/SvenBalje/flu-smtp-for-m365" />
     <Property Id="ARPHELPLINK" Value="https://github.com/SvenBalje/flu-smtp-for-m365#readme" />
     <Property Id="ARPCOMMENTS" Value="Verwaltung: http://localhost:9025" />
+    <!-- Zusätzliche Gruppen für die Verwaltung, z. B. msiexec /i … ADMINGROUPS="FIRMA\Relay-Admins" (mehrere mit Semikolon). -->
+    <Property Id="ADMINGROUPS" Secure="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="FluctusFolder" Name="Fluctus">
@@ -90,7 +92,7 @@
 
     <!-- Was Windows Installer nicht selbst kann, erledigt das Programm als SYSTEM:
          Dienst-Einstellungen, Datenverzeichnis absichern, Ereignisquelle, lokale Gruppe, Firewall-Regel. -->
-    <CustomAction Id="MachineSetupInstall" FileRef="ServiceExe" ExeCommand="--install"
+    <CustomAction Id="MachineSetupInstall" FileRef="ServiceExe" ExeCommand="--install &quot;--admin-groups=[ADMINGROUPS]&quot;"
                   Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="MachineSetupUninstall" FileRef="ServiceExe" ExeCommand="--uninstall"
                   Execute="deferred" Impersonate="no" Return="ignore" />

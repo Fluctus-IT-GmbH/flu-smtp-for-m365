@@ -45,9 +45,14 @@ public static class SecurityChecks
             ? new SecurityCheck("IP-Freigaben", CheckLevel.Warning, "Keine Freigaben eingetragen. Der Dienst nimmt keine Mails an.")
             : new SecurityCheck("IP-Freigaben", CheckLevel.Ok, $"{settings.Smtp.AllowList.Count} Einträge.");
 
-        yield return settings.Delivery.AllowedSenders.Count == 0
-            ? new SecurityCheck("Absender", CheckLevel.Warning, "Keine Absenderregel. Freigegebene Geräte dürfen jede Adresse nutzen, die Exchange-RBAC zulässt.")
-            : new SecurityCheck("Absender", CheckLevel.Ok, $"{settings.Delivery.AllowedSenders.Count} erlaubte Absender oder Domains.");
+        yield return (settings.Delivery.AllowedSenders.Count, settings.Graph.AllMailboxes) switch
+        {
+            (0, true) => new SecurityCheck("Absender", CheckLevel.Warning,
+                "Exchange-RBAC gilt für alle Postfächer und es gibt keine Absenderregel: Freigegebene Geräte dürfen im Namen jedes Postfachs senden. Bitte erlaubte Absender eintragen."),
+            (0, false) => new SecurityCheck("Absender", CheckLevel.Warning, "Keine Absenderregel. Freigegebene Geräte dürfen jede Adresse nutzen, die Exchange-RBAC zulässt."),
+            (var n, true) => new SecurityCheck("Absender", CheckLevel.Ok, $"{n} erlaubte Absender oder Domains (Exchange-RBAC gilt für alle Postfächer)."),
+            (var n, false) => new SecurityCheck("Absender", CheckLevel.Ok, $"{n} erlaubte Absender oder Domains."),
+        };
 
         yield return new SecurityCheck("Updates", CheckLevel.Ok, "Kein automatischer Download. Updates werden als signiertes Paket manuell eingespielt.");
     }

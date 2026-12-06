@@ -16,7 +16,7 @@ async function api(path, options = {}) {
   }
   const res = await fetch(path, opts);
   if (res.status === 401) throw new Error('Nicht angemeldet. Bitte die Seite neu laden und mit einem Windows-Konto anmelden.');
-  if (res.status === 403) throw new Error('Kein Zugriff. Die Verwaltung ist lokalen Administratoren und der Gruppe „Fluctus SMTP for Microsoft 365 Admins“ vorbehalten.');
+  if (res.status === 403) throw new Error(await accessMessage());
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) {
@@ -25,6 +25,24 @@ async function api(path, options = {}) {
     throw err;
   }
   return data;
+}
+
+// Verständliche Meldung, wenn die Windows-Anmeldung klappt, das Konto aber keinen Zugriff hat.
+async function accessMessage() {
+  if (state.accessMessage) return state.accessMessage;
+  let msg = 'Kein Zugriff. Die Verwaltung ist lokalen Administratoren und der Gruppe „Fluctus SMTP for Microsoft 365 Admins“ vorbehalten.';
+  try {
+    const res = await fetch('/api/access', { credentials: 'same-origin' });
+    if (res.ok) {
+      const a = await res.json();
+      msg = `Kein Zugriff für ${a.name}. Zugelassen sind lokale Administratoren und Mitglieder von: ${a.groups.join(', ')}.`;
+      msg += a.unelevatedAdministrator
+        ? ' Sie sind Administrator, aber der Browser läuft ohne erhöhte Rechte (Benutzerkontensteuerung). Entweder den Browser „Als Administrator ausführen“ oder Ihr Konto in eine der Gruppen aufnehmen.'
+        : ' Wurde Ihr Konto gerade in eine Gruppe aufgenommen, bitte einmal ab- und wieder anmelden.';
+    }
+  } catch { /* Standardtext */ }
+  state.accessMessage = msg;
+  return msg;
 }
 
 function showGlobalError(msg) {
@@ -344,7 +362,9 @@ async function loadSetup() {
     if (!state.setupDefaultsApplied) {
       state.setupDefaultsApplied = true;
       if (s.defaults.groupAddress) form.groupAddress.value = s.defaults.groupAddress;
+      if (s.defaults.allMailboxes) form.groupMode.value = 'all';
       form.allowLargeMessages.checked = !!s.defaults.allowLargeMessages;
+      updateSetupFields();
     }
 
     const notice = $('#setup-notice');
@@ -379,7 +399,11 @@ async function loadSetup() {
 
 function updateSetupFields() {
   const form = $('#form-setup');
-  $('#setup-new-group').hidden = form.groupMode.value !== 'new';
+  const mode = form.groupMode.value;
+  $('#setup-new-group').hidden = mode !== 'new';
+  $('#setup-group-address').hidden = mode === 'all';
+  $('#setup-all-mailboxes').hidden = mode !== 'all';
+  $('#setup-all-large').hidden = !form.allowLargeMessages.checked;
 }
 
 async function startSetup(form) {
@@ -389,8 +413,10 @@ async function startSetup(form) {
   errBox.hidden = true;
   try {
     const isNew = form.groupMode.value === 'new';
+    const all = form.groupMode.value === 'all';
     const r = await api('/api/setup/start', { method: 'POST', body: {
-      groupAddress: form.groupAddress.value.trim(),
+      allMailboxes: all,
+      groupAddress: all ? '' : form.groupAddress.value.trim(),
       createGroup: isNew,
       groupName: isNew ? form.groupName.value.trim() : '',
       members: isNew ? lines(form.members.value) : [],
