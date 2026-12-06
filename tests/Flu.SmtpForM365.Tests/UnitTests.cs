@@ -55,6 +55,26 @@ public class SettingsValidationTests
         Assert.Equal(3, SettingsStore.Validate(s).Count);
     }
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(3650, true)]
+    [InlineData(3651, false)]
+    public void LogRetentionIsChecked(int days, bool valid)
+    {
+        var errors = SettingsStore.Validate(new RelaySettings { Logs = new LogSettings { RetentionDays = days } });
+        Assert.Equal(valid, errors.Count == 0);
+    }
+
+    [Fact]
+    public void OldConfigWithoutLogsKeepsThirtyDays()
+    {
+        var s = System.Text.Json.JsonSerializer.Deserialize<RelaySettings>("""{ "delivery": { "failedRetentionDays": 7 } }""", SettingsStore.JsonOptions)!;
+        Assert.Equal(30, SettingsStore.Normalize(s).Logs.RetentionDays);
+        var nulled = System.Text.Json.JsonSerializer.Deserialize<RelaySettings>("""{ "logs": null }""", SettingsStore.JsonOptions)!;
+        Assert.Equal(30, SettingsStore.Normalize(nulled).Logs.RetentionDays);
+    }
+
     [Fact]
     public void LimitsDependOnLargeMessages()
     {
@@ -187,6 +207,37 @@ public class SecurityCheckTests
                 System.Security.AccessControl.AccessControlType.Allow));
             di.SetAccessControl(acl);
             Assert.Equal(CheckLevel.Error, SecurityChecks.CheckDataDirectory(dir).Level);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+}
+
+public class LogFilesTests
+{
+    [Fact]
+    public void PurgeDeletesOnlyOldRelayLogs()
+    {
+        var dir = Directory.CreateTempSubdirectory("relaytest-logs-").FullName;
+        try
+        {
+            string Make(string name, int daysOld)
+            {
+                var f = Path.Combine(dir, name);
+                File.WriteAllText(f, "x");
+                File.SetLastWriteTimeUtc(f, DateTime.UtcNow.AddDays(-daysOld));
+                return f;
+            }
+            var old = Make("relay-20261001.log", 40);
+            var recent = Make("relay-20261120.log", 10);
+            var foreign = Make("anderes.log", 400);
+
+            Assert.Equal(1, LogFiles.Purge(dir, TimeSpan.FromDays(30)));
+            Assert.False(File.Exists(old));
+            Assert.True(File.Exists(recent));
+            Assert.True(File.Exists(foreign));
+
+            Assert.Equal(1, LogFiles.Purge(dir, TimeSpan.FromDays(5)));
+            Assert.False(File.Exists(recent));
         }
         finally { Directory.Delete(dir, true); }
     }

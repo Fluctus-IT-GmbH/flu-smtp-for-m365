@@ -32,6 +32,8 @@ public sealed class QueueWorker(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Kürzere Aufbewahrung gilt sofort, nicht erst bei der nächsten Wartung.
+        settings.Changed += OnSettingsChanged;
         var running = new List<Task>();
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -59,6 +61,23 @@ public sealed class QueueWorker(
             else await waitTask;
         }
         try { await Task.WhenAll(running); } catch { /* Abbruch beim Stoppen */ }
+        settings.Changed -= OnSettingsChanged;
+    }
+
+    private void OnSettingsChanged(RelaySettings old, RelaySettings now)
+    {
+        if (now.Logs.RetentionDays >= old.Logs.RetentionDays && now.Delivery.FailedRetentionDays >= old.Delivery.FailedRetentionDays) return;
+        try { Purge(now); }
+        catch (Exception ex) { logger.LogError(ex, "Fehler beim Löschen alter Dateien."); }
+    }
+
+    /// <summary>Alte fehlgeschlagene Mails und Protokolldateien löschen.</summary>
+    private void Purge(RelaySettings s)
+    {
+        var purged = queue.PurgeFailedOlderThan(TimeSpan.FromDays(s.Delivery.FailedRetentionDays));
+        if (purged > 0) logger.LogInformation("{Count} alte fehlgeschlagene Mails gelöscht.", purged);
+        var logs = LogFiles.Purge(paths.LogDirectory, TimeSpan.FromDays(s.Logs.RetentionDays));
+        if (logs > 0) logger.LogInformation("{Count} Protokolldateien älter als {Days} Tage gelöscht.", logs, s.Logs.RetentionDays);
     }
 
     private async Task ProcessAsync(QueueEntry entry, CancellationToken ct)
@@ -155,11 +174,9 @@ public sealed class QueueWorker(
     {
         try
         {
-            var purged = queue.PurgeFailedOlderThan(TimeSpan.FromDays(settings.Current.Delivery.FailedRetentionDays));
-            if (purged > 0) logger.LogInformation("{Count} alte fehlgeschlagene Mails gelöscht.", purged);
-            LogFiles.Purge(paths.LogDirectory, TimeSpan.FromDays(30));
-
             var s = settings.Current;
+            Purge(s);
+
             if (s.Graph.IsConfigured)
             {
                 var cert = CertificateStore.Describe(s.Graph.CertificateThumbprint);
@@ -179,10 +196,19 @@ public sealed class QueueWorker(
 
 internal static class LogFiles
 {
-    public static void Purge(string dir, TimeSpan age)
+    /// <summary>Löscht Protokolldateien, die länger als <paramref name="age"/> nicht mehr beschrieben wurden. Gibt die Anzahl zurück.</summary>
+    public static int Purge(string dir, TimeSpan age)
     {
         var cutoff = DateTime.UtcNow - age;
-        foreach (var f in Directory.EnumerateFiles(dir, "*.log"))
-            try { if (File.GetLastWriteTimeUtc(f) < cutoff) File.Delete(f); } catch (IOException) { }
+        var count = 0;
+        foreach (var f in Directory.EnumerateFiles(dir, "relay-*.log"))
+            try
+            {
+                if (File.GetLastWriteTimeUtc(f) >= cutoff) continue;
+                File.Delete(f);
+                count++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return count;
     }
 }

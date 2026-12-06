@@ -11,6 +11,13 @@ public sealed record RelaySettings
     public GraphSettings Graph { get; init; } = new();
     public DeliverySettings Delivery { get; init; } = new();
     public NotificationSettings Notifications { get; init; } = new();
+    public LogSettings Logs { get; init; } = new();
+}
+
+public sealed record LogSettings
+{
+    /// <summary>Protokolldateien (logs\relay-JJJJMMTT.log) so viele Tage aufbewahren, ältere löscht das Relay.</summary>
+    public int RetentionDays { get; init; } = 30;
 }
 
 public sealed record SmtpSettings

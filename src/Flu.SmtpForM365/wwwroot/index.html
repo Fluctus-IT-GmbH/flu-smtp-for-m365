@@ -240,8 +240,18 @@
             <label>Höchstgröße in MB<input name="delivery.maxMessageSizeMb" type="number" min="1" max="150"></label>
             <label>Wiederholen bis (Stunden)<input name="delivery.maxRetryHours" type="number" min="1" max="168"></label>
             <label>Parallele Zustellungen<input name="delivery.parallelism" type="number" min="1" max="16"></label>
-            <label>Fehlgeschlagene aufbewahren (Tage)<input name="delivery.failedRetentionDays" type="number" min="1" max="365"></label>
           </div>
+        </article>
+
+        <article class="card">
+          <div class="kicker">Aufbewahrung</div>
+          <h3>Protokolle und fehlgeschlagene Mails</h3>
+          <div class="fields-2">
+            <label>Protokolle aufbewahren (Tage)<input name="logs.retentionDays" type="number" min="1" max="3650"></label>
+            <label>Fehlgeschlagene Mails aufbewahren (Tage)<input name="delivery.failedRetentionDays" type="number" min="1" max="365"></label>
+          </div>
+          <p class="meta">Ältere Protokolldateien und fehlgeschlagene Mails löscht das Relay selbst: alle sechs Stunden und sofort,
+            wenn Sie hier einen kürzeren Zeitraum speichern. Einträge in der Windows-Ereignisanzeige verwaltet Windows.</p>
         </article>
 
         <article class="card">
