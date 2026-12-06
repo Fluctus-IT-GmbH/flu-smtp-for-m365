@@ -28,6 +28,10 @@
 .PARAMETER SkipMicrosoft365
     Nur Programm und Dienst installieren oder aktualisieren, Entra ID und Exchange nicht anfassen.
 
+.PARAMETER Microsoft365Only
+    Programm nicht installieren, sondern eine vorhandene Installation (z. B. per MSI) verwenden und nur
+    Datenverzeichnis, Zertifikat, Entra ID und Exchange einrichten. Für MSI-Installationen ohne Assistent.
+
 .PARAMETER RenewCertificate
     Neues Anmeldezertifikat erzeugen, bei der Anwendung hinterlegen und das alte entfernen.
 
@@ -39,6 +43,10 @@
 
 .EXAMPLE
     .\Install-FluSmtpForM365.ps1 -SkipMicrosoft365     # Update auf neue Version
+
+.EXAMPLE
+    # Nach der Installation per MSI: nur Microsoft 365 einrichten
+    & "$env:ProgramFiles\Fluctus\SmtpForM365\Tools\Install-FluSmtpForM365.ps1" -Microsoft365Only -TenantId contoso.onmicrosoft.com -SenderGroup relay-absender@contoso.de
 #>
 [CmdletBinding()]
 param(
@@ -48,6 +56,7 @@ param(
     [int]      $Port = 25,
     [switch]   $AllowLargeMessages,
     [switch]   $SkipMicrosoft365,
+    [switch]   $Microsoft365Only,
     [switch]   $RenewCertificate,
     [switch]   $RequireSignature,
     [string]   $SourcePath = (Join-Path $PSScriptRoot 'app'),
@@ -77,16 +86,24 @@ $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Bitte die PowerShell als Administrator starten.'
 }
-if (-not (Test-Path (Join-Path $SourcePath 'Flu.SmtpForM365.dll'))) {
-    throw "Programmdateien nicht gefunden: $SourcePath"
+if ($Microsoft365Only) {
+    if ($SkipMicrosoft365) { throw '-Microsoft365Only und -SkipMicrosoft365 schließen sich aus.' }
+    if (-not (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) -or -not (Test-Path $ExePath)) {
+        throw "Keine Installation gefunden (Dienst $ServiceName, $ExePath). Bitte zuerst das MSI installieren."
+    }
+    Write-Ok 'Administratorrechte vorhanden, vorhandene Installation gefunden.'
+} else {
+    if (-not (Test-Path (Join-Path $SourcePath 'Flu.SmtpForM365.dll'))) {
+        throw "Programmdateien nicht gefunden: $SourcePath"
+    }
+    $runtimes = & dotnet --list-runtimes 2>$null
+    if (-not ($runtimes -match '^Microsoft\.AspNetCore\.App 10\.')) {
+        throw 'Die ASP.NET Core Runtime 10 fehlt. Bitte installieren: https://dotnet.microsoft.com/download/dotnet/10.0 (Hosting Bundle oder ASP.NET Core Runtime x64). Über Microsoft Update wird sie danach automatisch aktuell gehalten.'
+    }
+    Write-Ok 'Administratorrechte und ASP.NET Core Runtime 10 vorhanden.'
 }
-$runtimes = & dotnet --list-runtimes 2>$null
-if (-not ($runtimes -match '^Microsoft\.AspNetCore\.App 10\.')) {
-    throw 'Die ASP.NET Core Runtime 10 fehlt. Bitte installieren: https://dotnet.microsoft.com/download/dotnet/10.0 (Hosting Bundle oder ASP.NET Core Runtime x64). Über Microsoft Update wird sie danach automatisch aktuell gehalten.'
-}
-Write-Ok 'Administratorrechte und ASP.NET Core Runtime 10 vorhanden.'
 
-if ($RequireSignature) {
+if ($RequireSignature -and -not $Microsoft365Only) {
     $sig = Get-AuthenticodeSignature (Join-Path $SourcePath 'Flu.SmtpForM365.dll')
     if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Fluctus IT GmbH') {
         throw "Signaturprüfung fehlgeschlagen ($($sig.Status)). Installation abgebrochen."
@@ -99,13 +116,14 @@ if (-not $SkipMicrosoft365 -and -not $RenewCertificate -and -not (Test-Path $Con
 }
 
 # ---------------------------------------------------------------- Programmdateien und Dienst
-Write-Step 'Programm installieren'
 $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($svc -and $svc.Status -ne 'Stopped') {
     Stop-Service -Name $ServiceName -Force
     $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
     Write-Note 'Dienst angehalten.'
 }
+if (-not $Microsoft365Only) {
+Write-Step 'Programm installieren'
 New-Item -ItemType Directory -Force -Path $InstallPath | Out-Null
 # appsettings.json beim Update behalten, falls dort der Web-Port angepasst wurde
 $keep = Join-Path $InstallPath 'appsettings.json'
@@ -124,6 +142,7 @@ if (-not $svc) {
 & sc.exe failure $ServiceName reset= 86400 actions= restart/60000/restart/60000/restart/300000 | Out-Null
 & sc.exe sidtype $ServiceName unrestricted | Out-Null
 Write-Ok "Dienst läuft unter $ServiceAccount, Neustart bei Absturz aktiv."
+}
 
 if (-not [Diagnostics.EventLog]::SourceExists($ServiceName)) {
     [Diagnostics.EventLog]::CreateEventSource($ServiceName, 'Application')

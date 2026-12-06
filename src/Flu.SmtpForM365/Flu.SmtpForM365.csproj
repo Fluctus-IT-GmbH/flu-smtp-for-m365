@@ -10,6 +10,7 @@
     <Company>Fluctus IT GmbH</Company>
     <Product>Fluctus SMTP for Microsoft 365</Product>
     <Copyright>© Fluctus IT GmbH</Copyright>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <Description>SMTP-Relay, das E-Mails über Microsoft Graph an Microsoft 365 weiterleitet.</Description>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>

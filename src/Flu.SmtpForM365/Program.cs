@@ -1,6 +1,7 @@
 using System.Net;
 using Flu.SmtpForM365.Configuration;
 using Flu.SmtpForM365.Graph;
+using Flu.SmtpForM365.Installation;
 using Flu.SmtpForM365.Logging;
 using Flu.SmtpForM365.Mail;
 using Flu.SmtpForM365.Queue;
@@ -11,11 +12,21 @@ using Flu.SmtpForM365.Web;
 using Microsoft.AspNetCore.Authentication.Negotiate;
 using Microsoft.Extensions.Hosting.WindowsServices;
 
+// Vom MSI-Installer aufgerufen: Datenverzeichnis absichern, Gruppe, Ereignisquelle, Firewall-Regel.
+if (MachineSetup.TryRun(args, out var setupExitCode))
+{
+    Environment.ExitCode = setupExitCode;
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     Args = args,
     ContentRootPath = AppContext.BaseDirectory,
 });
+
+// Eigene Startparameter (Web-Port, Client-ID der Einrichtungs-App) überstehen so jedes Update.
+builder.Configuration.AddJsonFile(Path.Combine(AppPaths.DefaultDataDirectory, "appsettings.local.json"), optional: true, reloadOnChange: false);
 
 builder.Host.UseWindowsService(o => o.ServiceName = "FluSmtpForM365");
 

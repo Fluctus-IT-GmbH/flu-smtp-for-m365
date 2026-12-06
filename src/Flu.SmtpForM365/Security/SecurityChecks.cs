@@ -72,7 +72,7 @@ public static class SecurityChecks
                 ? new SecurityCheck("Datenverzeichnis", CheckLevel.Ok, $"Nur Dienst und Administratoren haben Zugriff auf {dir}.")
                 : new SecurityCheck("Datenverzeichnis", CheckLevel.Error,
                     $"„{string.Join("“, „", broad.Distinct())}“ hat Zugriff auf {dir}. Dort liegen Mails in der Warteschlange. " +
-                    "Bitte das Installationsskript erneut ausführen oder die Rechte auf SYSTEM, Administratoren und den Dienst beschränken.");
+                    "Bitte die Installation reparieren (Apps → Installierte Apps → Ändern) oder die Rechte auf SYSTEM, Administratoren und den Dienst beschränken.");
         }
         catch (Exception ex)
         {
