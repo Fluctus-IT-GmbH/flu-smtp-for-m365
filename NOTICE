@@ -1,0 +1,16 @@
+Fluctus SMTP for Microsoft 365
+Copyright 2026 Fluctus IT GmbH
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The names "Fluctus" and "Fluctus IT GmbH" and the Fluctus logos and pictorial marks
+(src/Flu.SmtpForM365/wwwroot/img/) are trademarks of Fluctus IT GmbH. They are not covered by the
+Apache License (see section 6 of the license). Forks and modified versions must not use them in a way
+that suggests they come from or are endorsed by Fluctus IT GmbH.
+
+Microsoft, Microsoft 365, Exchange Online and Entra ID are trademarks of the Microsoft group of companies.
+This project is not affiliated with or endorsed by Microsoft.
+
+This product includes third-party software and fonts. Their licenses are listed in THIRD-PARTY-NOTICES.md.
+The Inter font (src/Flu.SmtpForM365/wwwroot/fonts/) is licensed under the SIL Open Font License 1.1,
+see src/Flu.SmtpForM365/wwwroot/fonts/LICENSE.txt.
