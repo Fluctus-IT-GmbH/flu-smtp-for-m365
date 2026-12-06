@@ -109,9 +109,23 @@
     <section id="tab-m365" class="tab">
       <div class="grid-2 setup-grid">
         <article class="card">
-          <div class="kicker">Einrichtung</div>
-          <h3>Mit Microsoft 365 verbinden</h3>
-          <p>Sie melden sich einmal als Administrator an. Danach richten wir alles ein: die Anwendung in Entra ID ohne
+          <div id="setup-connected" hidden>
+            <div class="kicker">Verbindung</div>
+            <h3>Verbunden mit Microsoft 365</h3>
+            <dl class="facts" id="setup-facts"></dl>
+            <div class="actions actions-left">
+              <button type="button" class="btn btn-primary" id="btn-setup-change">Einrichtung ändern</button>
+              <button type="button" class="btn btn-secondary" id="btn-setup-renew">Zertifikat erneuern</button>
+            </div>
+            <p class="meta setup-note">Beides braucht eine Anmeldung bei Microsoft. Bestehendes bleibt erhalten; geändert wird nur,
+              was Sie auswählen. „Zertifikat erneuern“ tauscht nur das Anmeldezertifikat und lässt die Rechte, wie sie sind.</p>
+            <div id="setup-renew-errors" class="banner banner-error" hidden></div>
+          </div>
+
+          <div id="setup-form-wrap">
+          <div class="kicker" id="setup-form-kicker">Einrichtung</div>
+          <h3 id="setup-form-title">Mit Microsoft 365 verbinden</h3>
+          <p id="setup-form-intro">Sie melden sich einmal als Administrator an. Danach richten wir alles ein: die Anwendung in Entra ID ohne
             API-Berechtigungen, das Anmeldezertifikat, auf Wunsch die Absendergruppe und die Rechte über Exchange-RBAC.
             Es entsteht kein Passwort und kein Client-Secret.</p>
           <div id="setup-unavailable" class="banner banner-error" hidden>
@@ -142,16 +156,17 @@
               </label>
             </div>
             <label class="switch"><input type="checkbox" name="allowLargeMessages"><span></span>Große Mails erlauben (zusätzlich Mail.ReadWrite, im selben Bereich wie das Senden)</label>
-            <label class="switch"><input type="checkbox" name="renewCertificate"><span></span>Neues Anmeldezertifikat erzeugen</label>
             <label class="switch"><input type="checkbox" name="removeSetupApp" checked><span></span>Einrichtungs-App danach aus dem Mandanten entfernen</label>
             <div id="setup-errors" class="banner banner-error" hidden></div>
             <div class="actions actions-left">
               <button type="submit" class="btn btn-primary" id="btn-setup">Bei Microsoft 365 anmelden und einrichten</button>
+              <button type="button" class="btn btn-secondary" id="btn-setup-cancel" hidden>Abbrechen</button>
             </div>
             <p class="meta setup-note">Melden Sie sich mit einem <strong>Globalen Administrator</strong> an. Der Browser wechselt zur Anmeldung bei
               Microsoft und kommt danach hierher zurück. Beim ersten Mal fragt Microsoft nach der Zustimmung für die
               Einrichtungs-App der Fluctus IT GmbH.</p>
           </form>
+          </div>
         </article>
 
         <article class="card">
@@ -219,7 +234,7 @@
           <div class="banner banner-info" id="large-hint">
             Große Mails werden als Entwurf angelegt und Anhänge blockweise hochgeladen. Dafür braucht die Anwendung zusätzlich
             <strong>Mail.ReadWrite</strong> – bitte nur per Exchange-RBAC auf die Relay-Postfächer, nie tenant-weit.
-            Das vergibt der Assistent unter „Microsoft 365“, wenn Sie dort „Große Mails erlauben“ wählen.
+            Das vergibt der Assistent unter „Microsoft 365“ → „Einrichtung ändern“ mit „Große Mails erlauben“; dieser Schalter hier ändert keine Rechte.
           </div>
           <div class="fields-4">
             <label>Höchstgröße in MB<input name="delivery.maxMessageSizeMb" type="number" min="1" max="150"></label>

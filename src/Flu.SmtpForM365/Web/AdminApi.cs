@@ -152,6 +152,15 @@ public static class AdminApi
                 notice = setup.Notice,
                 configured = s.Graph.IsConfigured,
                 defaults = new { groupAddress = s.Graph.SenderGroup, allMailboxes = s.Graph.AllMailboxes, allowLargeMessages = s.Delivery.LargeMessagesEnabled },
+                current = !s.Graph.IsConfigured ? null : new
+                {
+                    s.Graph.TenantId,
+                    s.Graph.ClientId,
+                    s.Graph.SenderGroup,
+                    s.Graph.AllMailboxes,
+                    largeMessages = s.Delivery.LargeMessagesEnabled,
+                    certificate = CertificateStore.Describe(s.Graph.CertificateThumbprint),
+                },
                 job = job is null ? null : new
                 {
                     job.Id,

@@ -30,6 +30,9 @@ public sealed class FakeMicrosoft365 : HttpMessageHandler
     public JsonObject? ServicePrincipal { get; set; }
     public bool SetupAppDeleted { get; private set; }
 
+    /// <summary>So oft antwortet „Anwendung anlegen“ mit 403, wie direkt nach einer neuen Zustimmung.</summary>
+    public int ForbiddenApplicationCalls { get; set; }
+
     // Zustand in Exchange Online
     public Dictionary<string, JsonObject> Groups { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<JsonObject> ExoServicePrincipals { get; } = [];
@@ -94,6 +97,11 @@ public sealed class FakeMicrosoft365 : HttpMessageHandler
             return App is not null && path.Contains(App["appId"]!.GetValue<string>()) ? Json(HttpStatusCode.OK, App.ToJsonString()) : NotFound();
         if (method == HttpMethod.Get && path.StartsWith("applications?$filter="))
             return Json(HttpStatusCode.OK, new JsonObject { ["value"] = App is null ? new JsonArray() : new JsonArray(JsonNode.Parse(App.ToJsonString())) }.ToJsonString());
+        if (method == HttpMethod.Post && path == "applications" && ForbiddenApplicationCalls > 0)
+        {
+            ForbiddenApplicationCalls--;
+            return Json(HttpStatusCode.Forbidden, """{"error":{"code":"Authorization_RequestDenied","message":"Insufficient privileges to complete the operation."}}""");
+        }
         if (method == HttpMethod.Post && path == "applications")
         {
             var req = JsonNode.Parse(body)!.AsObject();
@@ -419,7 +427,7 @@ public class SetupTests
         var scopeName = h.M365.Scopes.Single()["Name"]!.GetValue<string>();
 
         // Gruppe → alle Postfächer: die begrenzten Rechte fallen weg
-        Assert.Equal(JobState.Succeeded, (await h.RunAsync(new SetupRequest { AllMailboxes = true })).State);
+        Assert.Equal(JobState.Succeeded, (await h.RunAsync(new SetupRequest { AllMailboxes = true, AllowLargeMessages = true })).State);
         Assert.Equal(2, h.M365.Assignments.Count);
         Assert.All(h.M365.Assignments, a => Assert.Null(a["CustomResourceScope"]));
         Assert.False(h.Settings.Current.Graph.SenderGroup.Length > 0);
@@ -511,6 +519,50 @@ public class SetupTests
         Assert.Equal(StepState.Pending, job.Step("rbac").State);
         Assert.Empty(h.M365.Assignments);
         Assert.Equal("", h.Settings.Current.Graph.ClientId);
+
+        // Das Zertifikat dieses Laufs wird nicht gebraucht und wieder gelöscht.
+        Assert.Single(h.Certificates.Removed);
+        Assert.Empty(h.Certificates.Store);
+        Assert.Contains("wieder gelöscht", job.Message);
+    }
+
+    [Fact]
+    public async Task ForbiddenRightAfterConsentIsRetried()
+    {
+        using var h = new SetupHarness();
+        h.M365.ForbiddenApplicationCalls = 2;
+        var job = await h.RunAsync(NewGroup);
+
+        Assert.True(job.State == JobState.Succeeded, string.Join("\n", job.Steps.Select(s => $"{s.Key}: {s.State} {s.Detail}")));
+        Assert.Equal(3, h.M365.Calls.Count(c => c.Method == HttpMethod.Post && c.Url.EndsWith("/v1.0/applications")));
+    }
+
+    [Fact]
+    public async Task PersistentForbiddenFailsWithClearMessageAndCleansUp()
+    {
+        using var h = new SetupHarness();
+        h.M365.ForbiddenApplicationCalls = int.MaxValue;
+        var job = await h.RunAsync(NewGroup);
+
+        Assert.Equal(JobState.Failed, job.State);
+        Assert.Contains("Globalen Administrator oder Anwendungsadministrator", job.Step("application").Detail);
+        Assert.Empty(h.Certificates.Store);
+    }
+
+    [Fact]
+    public async Task TurningOffLargeMessagesRemovesMailReadWrite()
+    {
+        using var h = new SetupHarness();
+        Assert.Equal(JobState.Succeeded, (await h.RunAsync(NewGroup)).State);
+        Assert.Equal(2, h.M365.Assignments.Count);
+
+        var job = await h.RunAsync(NewGroup with { CreateGroup = false, Members = [], AllowLargeMessages = false });
+
+        Assert.Equal(JobState.Succeeded, job.State);
+        Assert.Equal(StepState.Done, job.Step("rbac").State);
+        Assert.Contains("Entfernt: Application Mail.ReadWrite", job.Step("rbac").Detail);
+        Assert.Equal(["Application Mail.Send"], h.M365.Assignments.Select(a => a["Role"]!.GetValue<string>()));
+        Assert.False(h.Settings.Current.Delivery.LargeMessagesEnabled);
     }
 
     [Fact]

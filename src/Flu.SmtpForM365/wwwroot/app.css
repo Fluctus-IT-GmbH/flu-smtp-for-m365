@@ -190,6 +190,10 @@ tr:last-child td { border-bottom: 0; }
 .segmented input:focus-visible + span { outline: 3px solid rgba(10, 86, 199, .35); }
 .actions-left { justify-content: flex-start; margin-top: 8px; }
 .setup-note { margin-top: 14px; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 4px 0 18px; font-size: 14px; }
+.facts dt { color: var(--fx-meta); }
+.facts dd { margin: 0; color: var(--fx-marine); overflow-wrap: anywhere; }
+.facts dd.warn { color: #9e2139; }
 .steps { list-style: none; margin: 8px 0 0; padding: 0; counter-reset: step; }
 .steps li { display: grid; grid-template-columns: 32px 1fr; gap: 14px; padding: 12px 0; border-top: 1px solid var(--fx-linie); counter-increment: step; }
 .steps li:first-child { border-top: 0; }
