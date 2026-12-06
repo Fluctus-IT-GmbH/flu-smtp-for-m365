@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Flu.SmtpForM365</RootNamespace>
+    <AssemblyName>Flu.SmtpForM365</AssemblyName>
+    <Version>1.0.0</Version>
+    <Company>Fluctus IT GmbH</Company>
+    <Product>Fluctus SMTP for Microsoft 365</Product>
+    <Copyright>© Fluctus IT GmbH</Copyright>
+    <Description>SMTP-Relay, das E-Mails über Microsoft Graph an Microsoft 365 weiterleitet.</Description>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.Negotiate" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Identity.Client" Version="4.93.0" />
+    <PackageReference Include="MimeKit" Version="5.0.0" />
+    <PackageReference Include="SmtpServer" Version="11.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Flu.SmtpForM365.Tests" />
+  </ItemGroup>
+
+</Project>

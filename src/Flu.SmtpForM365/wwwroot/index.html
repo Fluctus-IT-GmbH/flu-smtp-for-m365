@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fluctus SMTP for Microsoft 365</title>
+  <link rel="icon" href="img/Fluctus-Bildzeichen-Blau.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap hero-inner">
+      <img class="logo" src="img/Fluctus-Logo-Weiss.svg" alt="Fluctus IT GmbH" width="176">
+      <div class="hero-meta">
+        <span id="meta-user">–</span>
+        <span id="meta-server">–</span>
+        <span id="meta-version">–</span>
+      </div>
+    </div>
+    <div class="wrap hero-title">
+      <div class="kicker kicker-hell">Verwaltung</div>
+      <h1>SMTP for Microsoft 365</h1>
+      <p>Geräte im Netz senden per SMTP. Wir stellen sicher über Microsoft 365 zu.</p>
+    </div>
+    <svg class="waves" viewBox="0 0 1440 120" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M0 70 C 240 30, 480 110, 720 70 S 1200 30, 1440 70"/>
+      <path d="M0 85 C 260 50, 520 120, 780 85 S 1240 50, 1440 88"/>
+      <path d="M0 100 C 280 70, 560 125, 840 100 S 1260 72, 1440 104"/>
+    </svg>
+  </header>
+
+  <nav class="wrap tabs" role="tablist">
+    <button role="tab" data-tab="uebersicht" class="active">Übersicht</button>
+    <button role="tab" data-tab="m365">Microsoft 365</button>
+    <button role="tab" data-tab="einstellungen">Einstellungen</button>
+    <button role="tab" data-tab="warteschlange">Warteschlange <span class="badge" id="tab-queue-count" hidden></span></button>
+    <button role="tab" data-tab="protokoll">Protokoll</button>
+  </nav>
+
+  <main class="wrap">
+    <div id="global-error" class="banner banner-error" hidden></div>
+
+    <!-- ÜBERSICHT -->
+    <section id="tab-uebersicht" class="tab active">
+      <div class="kpis">
+        <div class="kpi kpi-hero">
+          <div class="kpi-value" id="kpi-sent">–</div>
+          <div class="kpi-label">gesendet seit Start</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-value" id="kpi-pending">–</div>
+          <div class="kpi-label">in der Warteschlange</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-value" id="kpi-failed">–</div>
+          <div class="kpi-label">fehlgeschlagen</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-value" id="kpi-rejected">–</div>
+          <div class="kpi-label">Verbindungen abgewiesen</div>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <article class="card status-card">
+          <div class="icon-circle"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></div>
+          <h4>SMTP-Empfang</h4>
+          <p class="status-line" id="st-smtp">–</p>
+          <p class="meta" id="st-smtp-detail"></p>
+        </article>
+        <article class="card status-card">
+          <div class="icon-circle"><svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg></div>
+          <h4>Microsoft 365</h4>
+          <p class="status-line" id="st-graph">–</p>
+          <p class="meta" id="st-graph-detail"></p>
+        </article>
+        <article class="card status-card">
+          <div class="icon-circle"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M14 9l2 2"/></svg></div>
+          <h4>Anmeldezertifikat</h4>
+          <p class="status-line" id="st-cert">–</p>
+          <p class="meta" id="st-cert-detail"></p>
+        </article>
+      </div>
+
+      <div class="grid-2">
+        <article class="card">
+          <div class="kicker">Sicherheit</div>
+          <h3>Prüfungen</h3>
+          <ul class="checks" id="checks"></ul>
+        </article>
+        <article class="card">
+          <div class="kicker">Testen</div>
+          <h3>Verbindung und Versand</h3>
+          <p>Der Verbindungstest meldet sich bei Microsoft 365 an und zeigt, welche Rechte die Anwendung hat.</p>
+          <button class="btn btn-secondary" id="btn-test-connection">Verbindung testen</button>
+          <div id="test-connection-result" class="banner" hidden></div>
+          <form id="form-test-mail" class="stack">
+            <label>Absender (Postfach im RBAC-Bereich)<input type="email" name="from" required autocomplete="off"></label>
+            <label>Empfänger<input type="email" name="to" required autocomplete="off"></label>
+            <button class="btn btn-primary" type="submit">Testmail senden</button>
+          </form>
+          <div id="test-mail-result" class="banner" hidden></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- MICROSOFT 365 -->
+    <section id="tab-m365" class="tab">
+      <div class="grid-2 setup-grid">
+        <article class="card">
+          <div class="kicker">Einrichtung</div>
+          <h3>Mit Microsoft 365 verbinden</h3>
+          <p>Sie melden sich einmal als Administrator an. Danach richten wir alles ein: die Anwendung in Entra ID ohne
+            API-Berechtigungen, das Anmeldezertifikat, die Absendergruppe und die Rechte über Exchange-RBAC.
+            Es entsteht kein Passwort und kein Client-Secret.</p>
+          <div id="setup-unavailable" class="banner banner-error" hidden>
+            Der Assistent ist nicht eingerichtet: In <code>appsettings.json</code> fehlt die Client-ID der Fluctus-Einrichtungs-App
+            (<code>Setup:ClientId</code>). Alternativ richten Sie die Verbindung mit <code>Install-FluSmtpForM365.ps1</code> ein.
+          </div>
+          <form id="form-setup" novalidate>
+            <div class="segmented" role="radiogroup" aria-label="Absendergruppe">
+              <label><input type="radio" name="groupMode" value="existing" checked><span>Vorhandene Gruppe</span></label>
+              <label><input type="radio" name="groupMode" value="new"><span>Neue Gruppe anlegen</span></label>
+            </div>
+            <label>E-Mail-Adresse der Absendergruppe
+              <input type="email" name="groupAddress" autocomplete="off" placeholder="relay-absender@firma.de">
+              <small>Nur über Postfächer in dieser Gruppe darf das Relay senden.</small>
+            </label>
+            <div id="setup-new-group" hidden>
+              <label>Name der Gruppe<input name="groupName" autocomplete="off" value="Fluctus SMTP Absender"></label>
+              <label>Postfächer, eines pro Zeile
+                <textarea name="members" rows="4" placeholder="scanner@firma.de&#10;buchhaltung@firma.de"></textarea>
+                <small>Wir legen eine E-Mail-aktivierte Sicherheitsgruppe an. Benutzer können sie nicht selbst ändern.</small>
+              </label>
+            </div>
+            <label class="switch"><input type="checkbox" name="allowLargeMessages"><span></span>Große Mails erlauben (zusätzlich Mail.ReadWrite, nur für die Gruppe)</label>
+            <label class="switch"><input type="checkbox" name="renewCertificate"><span></span>Neues Anmeldezertifikat erzeugen</label>
+            <label class="switch"><input type="checkbox" name="removeSetupApp" checked><span></span>Einrichtungs-App danach aus dem Mandanten entfernen</label>
+            <div id="setup-errors" class="banner banner-error" hidden></div>
+            <div class="actions actions-left">
+              <button type="submit" class="btn btn-primary" id="btn-setup">Bei Microsoft 365 anmelden und einrichten</button>
+            </div>
+            <p class="meta setup-note">Melden Sie sich mit einem <strong>Globalen Administrator</strong> an. Der Browser wechselt zur Anmeldung bei
+              Microsoft und kommt danach hierher zurück. Beim ersten Mal fragt Microsoft nach der Zustimmung für die
+              Einrichtungs-App der Fluctus IT GmbH.</p>
+          </form>
+        </article>
+
+        <article class="card">
+          <div class="kicker">Ablauf</div>
+          <h3>Fortschritt</h3>
+          <p class="meta" id="setup-summary">Noch keine Einrichtung gestartet.</p>
+          <div id="setup-notice" class="banner banner-error" hidden></div>
+          <ol class="steps" id="setup-steps"></ol>
+          <div id="setup-message" class="banner" hidden></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- EINSTELLUNGEN -->
+    <section id="tab-einstellungen" class="tab">
+      <form id="form-settings" novalidate>
+        <div id="settings-errors" class="banner banner-error" hidden></div>
+
+        <article class="card">
+          <div class="kicker">Empfang</div>
+          <h3>SMTP-Dienst</h3>
+          <div class="fields-3">
+            <label>Bindungsadresse<input name="smtp.bindAddress" placeholder="0.0.0.0"><small>0.0.0.0 = alle IPv4-Adressen, :: = alle IPv6-Adressen</small></label>
+            <label>Port<input name="smtp.port" type="number" min="1" max="65535"></label>
+            <label>Servername<input name="smtp.serverName"></label>
+          </div>
+          <label class="switch"><input type="checkbox" name="smtp.startTlsEnabled"><span></span>STARTTLS anbieten (verschlüsselte Einlieferung, wenn das Gerät es kann)</label>
+          <label>Fingerabdruck Serverzertifikat (LocalMachine\My)<input name="smtp.startTlsCertificateThumbprint" placeholder="40 Hex-Zeichen" autocomplete="off"></label>
+        </article>
+
+        <article class="card">
+          <div class="kicker">Zugriff</div>
+          <h3>Wer darf einliefern?</h3>
+          <div class="fields-2">
+            <label>IP-Freigaben, eine pro Zeile
+              <textarea name="smtp.allowList" rows="6" placeholder="192.168.10.25&#10;192.168.20.0/24"></textarea>
+              <small>Einzelne Adressen oder Netze (CIDR). Leer = niemand.</small>
+            </label>
+            <label>Erlaubte Absender, einer pro Zeile
+              <textarea name="delivery.allowedSenders" rows="6" placeholder="scanner@firma.de&#10;@firma.de"></textarea>
+              <small>Adressen oder Domains mit @. Leer = jeder, den Exchange-RBAC zulässt.</small>
+            </label>
+          </div>
+          <label>Postfach-Zuordnung, eine pro Zeile im Format „absender = postfach“
+            <textarea name="delivery.senderMappings" rows="3" placeholder="noreply@firma.de = relay@firma.de"></textarea>
+            <small>Für Aliasadressen, die kein eigenes Postfach sind. Gesendet wird über das rechte Postfach.</small>
+          </label>
+        </article>
+
+        <article class="card">
+          <div class="kicker">Microsoft 365</div>
+          <h3>Anmeldung per Zertifikat</h3>
+          <p class="meta">Diese Werte setzt der Assistent unter „Microsoft 365“ oder das Installationsskript. Es gibt kein Passwort und kein Client-Secret.</p>
+          <div class="fields-3">
+            <label>Mandanten-ID (Tenant)<input name="graph.tenantId" autocomplete="off"></label>
+            <label>Anwendungs-ID (Client)<input name="graph.clientId" autocomplete="off"></label>
+            <label>Zertifikat-Fingerabdruck<input name="graph.certificateThumbprint" autocomplete="off"></label>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="kicker">Zustellung</div>
+          <h3>Größe und Wiederholung</h3>
+          <label class="switch"><input type="checkbox" name="delivery.largeMessagesEnabled"><span></span>Große Mails erlauben (über 3 MB)</label>
+          <div class="banner banner-info" id="large-hint">
+            Große Mails werden als Entwurf angelegt und Anhänge blockweise hochgeladen. Dafür braucht die Anwendung zusätzlich
+            <strong>Mail.ReadWrite</strong> – bitte nur per Exchange-RBAC auf die Relay-Postfächer, nie tenant-weit.
+            Das vergibt der Assistent unter „Microsoft 365“, wenn Sie dort „Große Mails erlauben“ wählen.
+          </div>
+          <div class="fields-4">
+            <label>Höchstgröße in MB<input name="delivery.maxMessageSizeMb" type="number" min="1" max="150"></label>
+            <label>Wiederholen bis (Stunden)<input name="delivery.maxRetryHours" type="number" min="1" max="168"></label>
+            <label>Parallele Zustellungen<input name="delivery.parallelism" type="number" min="1" max="16"></label>
+            <label>Fehlgeschlagene aufbewahren (Tage)<input name="delivery.failedRetentionDays" type="number" min="1" max="365"></label>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="kicker">Benachrichtigung</div>
+          <h3>Bei Fehlern informieren</h3>
+          <label class="switch"><input type="checkbox" name="notifications.enabled"><span></span>Mail bei endgültig fehlgeschlagener Zustellung und ablaufendem Zertifikat</label>
+          <div class="fields-3">
+            <label>Absenderpostfach<input name="notifications.fromMailbox" type="email" autocomplete="off"></label>
+            <label>Empfänger, durch Komma getrennt<input name="notifications.recipients" autocomplete="off"></label>
+            <label>Zertifikat-Warnung (Tage vorher)<input name="notifications.certificateWarningDays" type="number" min="1" max="365"></label>
+          </div>
+        </article>
+
+        <div class="actions sticky-actions">
+          <span id="settings-saved" class="meta" hidden>Gespeichert.</span>
+          <button type="button" class="btn btn-secondary" id="btn-settings-reset">Verwerfen</button>
+          <button type="submit" class="btn btn-primary">Speichern</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- WARTESCHLANGE -->
+    <section id="tab-warteschlange" class="tab">
+      <article class="card">
+        <div class="kicker">Ausstehend</div>
+        <h3>Wird zugestellt</h3>
+        <div class="table-wrap"><table id="table-pending"><thead><tr>
+          <th>Empfangen</th><th>Absender</th><th>Empfänger</th><th>Betreff</th><th>Größe</th><th>Versuche</th><th>Nächster Versuch / Fehler</th><th></th>
+        </tr></thead><tbody></tbody></table></div>
+        <p class="empty meta" id="empty-pending">Die Warteschlange ist leer.</p>
+      </article>
+      <article class="card">
+        <div class="kicker">Fehlgeschlagen</div>
+        <h3>Nicht zugestellt</h3>
+        <div class="table-wrap"><table id="table-failed"><thead><tr>
+          <th>Fehlgeschlagen</th><th>Absender</th><th>Empfänger</th><th>Betreff</th><th>Größe</th><th>Fehler</th><th></th>
+        </tr></thead><tbody></tbody></table></div>
+        <p class="empty meta" id="empty-failed">Keine fehlgeschlagenen Mails.</p>
+      </article>
+    </section>
+
+    <!-- PROTOKOLL -->
+    <section id="tab-protokoll" class="tab">
+      <article class="card">
+        <div class="log-head">
+          <div><div class="kicker">Protokoll</div><h3>Aktuelle Einträge</h3></div>
+          <div class="log-tools">
+            <label class="switch compact"><input type="checkbox" id="log-only-problems"><span></span>Nur Warnungen und Fehler</label>
+            <label class="switch compact"><input type="checkbox" id="log-follow" checked><span></span>Mitlaufen</label>
+          </div>
+        </div>
+        <p class="meta" id="log-path"></p>
+        <div class="log" id="log"></div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="wrap footer">
+    <span>Fluctus IT GmbH · Digitale Abläufe, die einfach funktionieren.</span>
+    <span>+49 40 999996-400</span>
+  </footer>
+</body>
+</html>

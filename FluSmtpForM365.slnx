@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Flu.SmtpForM365/Flu.SmtpForM365.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Flu.SmtpForM365.Tests/Flu.SmtpForM365.Tests.csproj" />
+  </Folder>
+</Solution>

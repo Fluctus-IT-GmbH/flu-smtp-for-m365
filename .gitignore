@@ -1,0 +1,16 @@
+# Build-Ausgaben
+bin/
+obj/
+artifacts/
+TestResults/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Lokale Konfiguration und Daten
+appsettings.*.local.json
+*.pfx
