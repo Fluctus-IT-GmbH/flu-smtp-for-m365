@@ -60,10 +60,19 @@ public static class AdminApi
             };
         });
 
-        api.MapGet("/settings", (SettingsStore settings) => settings.Current);
-
-        api.MapPut("/settings", (RelaySettings body, SettingsStore settings) =>
+        api.MapGet("/settings", (SettingsStore settings, HttpContext http) =>
         {
+            var (current, revision) = settings.Snapshot();
+            http.Response.Headers.ETag = '"' + revision + '"';
+            return current;
+        });
+
+        // Gespeichert wird nur auf dem Stand, den das Formular gelesen hat (If-Match), sonst 409.
+        api.MapPut("/settings", (RelaySettings body, SettingsStore settings, HttpContext http) =>
+        {
+            var expected = http.Request.Headers.IfMatch.ToString().Trim().Trim('"');
+            if (expected.Length == 0)
+                return Results.Json(new { errors = new[] { "Die Seite ist veraltet. Bitte neu laden." } }, statusCode: StatusCodes.Status428PreconditionRequired);
             // Graph-Adressen sind nur in der Datei änderbar (Tests, Sovereign Clouds), nicht über die Oberfläche.
             body = body with
             {
@@ -73,8 +82,12 @@ public static class AdminApi
                     AuthorityHost = settings.Current.Graph.AuthorityHost,
                 },
             };
-            var errors = settings.Save(body);
-            return errors.Count == 0 ? Results.Ok(settings.Current) : Results.BadRequest(new { errors });
+            var errors = settings.Save(body, expected, out var conflict);
+            if (conflict) return Results.Conflict(new { errors, conflict = true });
+            if (errors.Count > 0) return Results.BadRequest(new { errors });
+            var (saved, revision) = settings.Snapshot();
+            http.Response.Headers.ETag = '"' + revision + '"';
+            return Results.Ok(saved);
         });
 
         api.MapPost("/test/connection", async (GraphMailClient graph, SettingsStore settings, CancellationToken ct) =>

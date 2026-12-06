@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Flu.SmtpForM365.Security;
@@ -42,12 +43,14 @@ public sealed class SettingsStore
     private readonly ILogger<SettingsStore> _logger;
     private readonly Lock _lock = new();
     private RelaySettings _current;
+    private string _revision;
 
     public SettingsStore(AppPaths paths, ILogger<SettingsStore> logger)
     {
         _paths = paths;
         _logger = logger;
         _current = Load();
+        _revision = RevisionOf(_current);
     }
 
     public RelaySettings Current
@@ -55,11 +58,33 @@ public sealed class SettingsStore
         get { lock (_lock) return _current; }
     }
 
+    /// <summary>Kennung des aktuellen Stands. Ändert sich mit jeder gespeicherten Änderung.</summary>
+    public string Revision
+    {
+        get { lock (_lock) return _revision; }
+    }
+
+    /// <summary>Stand und Kennung zusammen, damit beide sicher zueinander passen.</summary>
+    public (RelaySettings Settings, string Revision) Snapshot()
+    {
+        lock (_lock) return (_current, _revision);
+    }
+
+    internal static string RevisionOf(RelaySettings s) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(s, JsonOptions)))[..16];
+
     /// <summary>Wird nach jeder gespeicherten Änderung ausgelöst (alt, neu).</summary>
     public event Action<RelaySettings, RelaySettings>? Changed;
 
-    public IReadOnlyList<string> Save(RelaySettings settings)
+    public IReadOnlyList<string> Save(RelaySettings settings) => Save(settings, null, out _);
+
+    /// <summary>
+    /// Speichert nur, wenn die Konfiguration noch dem Stand <paramref name="expectedRevision"/> entspricht.
+    /// So überschreibt ein länger offenes Formular nicht, was inzwischen z. B. der Assistent eingetragen hat.
+    /// </summary>
+    public IReadOnlyList<string> Save(RelaySettings settings, string? expectedRevision, out bool conflict)
     {
+        conflict = false;
         var errors = Validate(settings);
         if (errors.Count > 0) return errors;
 
@@ -67,11 +92,17 @@ public sealed class SettingsStore
         RelaySettings old;
         lock (_lock)
         {
+            if (expectedRevision is not null && expectedRevision != _revision)
+            {
+                conflict = true;
+                return [ConflictMessage];
+            }
             var tmp = _paths.ConfigFile + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(settings, JsonOptions));
             File.Move(tmp, _paths.ConfigFile, overwrite: true);
             old = _current;
             _current = settings;
+            _revision = RevisionOf(settings);
         }
         _logger.LogInformation("Konfiguration gespeichert.");
         Changed?.Invoke(old, settings);
@@ -98,6 +129,10 @@ public sealed class SettingsStore
             return new RelaySettings();
         }
     }
+
+    public const string ConflictMessage =
+        "Die Konfiguration wurde inzwischen geändert, z. B. vom Assistenten unter „Microsoft 365“. Ihre Eingaben sind nicht gespeichert. " +
+        "Bitte „Neu laden“ wählen und die Änderung danach noch einmal eintragen.";
 
     internal static RelaySettings Normalize(RelaySettings s) => s with
     {
