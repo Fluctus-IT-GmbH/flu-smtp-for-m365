@@ -179,10 +179,14 @@ public sealed class SettingsStore
         if (errors.Count == 0) return Normalize(raw);
 
         // Ungültige Werte nicht übernehmen: Ein /0 in der Freigabeliste wäre ein offenes Relay, Parallelität 0 ein Stillstand.
-        foreach (var e in errors) _logger.LogError("Konfigurationsfehler: {Error}", e);
+        // Fehlertexte enthalten Werte aus der Datei: einzeilig machen, damit kein Wert einen eigenen Logeintrag vortäuscht.
+        foreach (var e in errors) _logger.LogError("Konfigurationsfehler: {Error}", OneLine(e));
         _loadProblems.AddRange(errors.Select(e => "config.json: " + e));
         return Normalize(MakeSafe(raw));
     }
+
+    internal static string OneLine(string s) =>
+        s.Replace("\r", "\\r").Replace("\n", "\\n").Replace("\u0085", "\\u0085").Replace("\u2028", "\\u2028").Replace("\u2029", "\\u2029");
 
     private string? KeepDamagedCopy()
     {

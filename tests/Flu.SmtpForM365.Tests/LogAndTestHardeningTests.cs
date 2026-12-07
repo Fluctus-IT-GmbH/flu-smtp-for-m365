@@ -28,6 +28,18 @@ public class LogInjectionTests
     public void CleanEscapesUnicodeLineBreaks(int codePoint, string expected) =>
         Assert.Equal(expected, RelayLog.Clean("a" + (char)codePoint + "b"));
 
+    // Konfigurationsfehler enthalten Werte aus config.json (CodeQL cs/log-forging).
+    [Theory]
+    [InlineData("a\r\nb", "a\\r\\nb")]
+    [InlineData("a\u0085b\u2028c\u2029d", "a\\u0085b\\u2028c\\u2029d")]
+    [InlineData("a\tb ä", "a\tb ä")]
+    public void ConfigErrorsAreLoggedOnOneLine(string input, string expected)
+    {
+        var result = Flu.SmtpForM365.Configuration.SettingsStore.OneLine(input);
+        Assert.Equal(expected, result);
+        Assert.DoesNotContain(result, IsLineBreak);
+    }
+
     [Fact]
     public void LineBreaksInValuesAndExceptionsDoNotForgeEntries()
     {
