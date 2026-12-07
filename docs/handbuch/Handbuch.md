@@ -347,7 +347,7 @@ Alte Dateien löscht das Relay selbst, alle sechs Stunden und sofort, wenn Sie e
 
 ### Datensicherung und Umzug
 
-Die Einstellungen liegen in %ProgramData%\Fluctus\SmtpForM365\config.json, eigene Startparameter in appsettings.local.json. Sichern Sie beide Dateien mit der üblichen Serversicherung.
+Die Einstellungen liegen in %ProgramData%\Fluctus\SmtpForM365\config.json, eigene Startparameter in appsettings.local.json. Sichern Sie beide Dateien mit der üblichen Serversicherung. Beim Speichern bleibt der vorige Stand der Einstellungen als config.json.bak erhalten.
 
 Das Anmeldezertifikat lässt sich bewusst nicht exportieren. Nach einem Umzug auf einen neuen Server installieren Sie das Paket, übernehmen bei Bedarf die beiden Dateien und führen den Assistenten erneut aus. Er legt ein neues Zertifikat an und hinterlegt es in Microsoft 365.
 
@@ -366,7 +366,10 @@ Einstellungen, die vor dem Start feststehen müssen, tragen Sie in %ProgramData%
 | Das Gerät bekommt 554 oder die Verbindung wird sofort getrennt. | Die IP-Adresse des Geräts ist nicht freigegeben. | Adresse oder Netz unter „Einstellungen“ bei den IP-Freigaben eintragen. |
 | Das Gerät bekommt 550, Absender nicht erlaubt. | Die Absenderadresse im SMTP-Umschlag oder in der Kopfzeile From passt zu keiner Absenderregel. | Adresse oder Domain bei den erlaubten Absendern ergänzen. |
 | Das Gerät bekommt 550, mehrere Absender. | Die Kopfzeile From enthält mehr als eine Adresse, oder es gibt mehrere From-Zeilen. | Im Gerät genau eine Absenderadresse eintragen. |
-| Das Gerät meldet, die Mail sei zu groß. | Die Mail ist größer als erlaubt. | Große Mails über „Einrichtung ändern“ erlauben und die Höchstgröße anpassen. |
+| Das Gerät meldet, die Mail sei zu groß (552). | Die Mail ist größer als erlaubt. | Große Mails über „Einrichtung ändern“ erlauben und die Höchstgröße anpassen. |
+| Das Gerät bekommt 554, zu viele Empfänger. | Die Mail hat mehr als 500 Empfänger. Mehr nimmt Microsoft 365 je Mail nicht an. | Die Mail im Gerät auf mehrere Mails aufteilen oder eine Verteilerliste als Empfänger nutzen. |
+| Die Übersicht meldet, config.json konnte nicht gelesen werden. | Die Datei wurde von Hand geändert und ist beschädigt. Das Relay startet mit Standardwerten und nimmt keine Mails an. Die beschädigte Datei liegt als Kopie config.json.defekt-Datum daneben. | Die Datei aus config.json.bak oder der Sicherung zurückholen und den Dienst neu starten. Oder die Einstellungen in der Verwaltung neu eintragen. |
+| Die Übersicht meldet einen ungültigen Wert in config.json. | Ein von Hand eingetragener Wert liegt außerhalb des erlaubten Bereichs, etwa eine Freigabe für alle Adressen (/0). | Das Relay ersetzt nur diesen Wert durch einen sicheren. Den Wert in der Verwaltung korrigieren und speichern. |
 | Absender kann nicht senden (ErrorInvalidUser) | Die Absenderadresse ist kein Postfach, etwa eine Verteilerliste, ein Alias oder eine nicht vorhandene Adresse. | Je nach Art der Adresse Versandpostfach eintragen, Postfach-Zuordnung anlegen oder ein freigegebenes Postfach einrichten, siehe „Verteilerlisten, Aliase und Adressen ohne Postfach“. Die Meldung nennt den passenden Schritt. |
 | Absender kann nicht senden (ErrorSendAsDenied) | Das Versandpostfach hat noch kein „Senden als“ für die Verteilerliste, oder Exchange hat das Recht noch nicht übernommen. | „Senden als“ im Assistenten oder mit Add-RecipientPermission erteilen. Bis zu einer Stunde warten, dann unter „Warteschlange“ erneut senden. |
 | Zugriff verweigert (ErrorAccessDenied) | Das Postfach liegt nicht in der Absendergruppe, oder Exchange hat neue Rechte noch nicht übernommen. | Postfach in die Gruppe aufnehmen. Nach einer Änderung bis zu zwei Stunden warten, dann unter „Warteschlange“ erneut senden. |
