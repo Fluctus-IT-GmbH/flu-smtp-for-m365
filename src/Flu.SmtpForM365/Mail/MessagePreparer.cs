@@ -30,18 +30,31 @@ public static class MessagePreparer
     /// SMTP-Umschlag ausrichten (der Umschlag ist maßgeblich, Bcc kommt nur dort vor),
     /// fehlende Pflicht-Kopfzeilen ergänzen.
     /// </summary>
-    public static PreparedMessage Prepare(MimeMessage msg, string envelopeFrom, IReadOnlyCollection<string> envelopeRecipients, DeliverySettings delivery)
+    /// <param name="checkSender">
+    /// false nur für Benachrichtigungen des Relays selbst: Deren Absender legt der Administrator fest,
+    /// er muss nicht zusätzlich unter „Erlaubte Absender“ stehen.
+    /// </param>
+    /// <param name="messageId">Beim Empfang festgelegte Message-ID für Mails ohne eigene (bleibt über alle Versuche gleich).</param>
+    public static PreparedMessage Prepare(MimeMessage msg, string envelopeFrom, IReadOnlyCollection<string> envelopeRecipients, DeliverySettings delivery,
+        bool checkSender = true, string? messageId = null)
     {
+        // Schon bei SMTP abgewiesen; hier für Mails, die vorher angenommen wurden.
+        if (msg.Headers.Count(h => h.Id == HeaderId.From) > 1 || msg.From.Mailboxes.Count() > 1)
+            throw new DeliveryRejectedException("Die Mail hat mehrere Absender (From). Erlaubt ist genau einer.");
+
         var sender = msg.From.Mailboxes.FirstOrDefault()?.Address;
         if (string.IsNullOrWhiteSpace(sender))
         {
             if (string.IsNullOrWhiteSpace(envelopeFrom))
                 throw new DeliveryRejectedException("Die Mail hat keinen Absender.");
+            // Ein nicht lesbarer Umschlag-Absender wird beim nächsten Versuch nicht besser: endgültig ablehnen.
+            if (!MailboxAddress.TryParse(Parser, envelopeFrom, out var envelopeMailbox))
+                throw new DeliveryRejectedException($"Die Mail hat keinen From-Kopf und der Umschlag-Absender {envelopeFrom} ist keine gültige Adresse.");
             sender = envelopeFrom;
             msg.From.Clear();
-            msg.From.Add(MailboxAddress.Parse(envelopeFrom));
+            msg.From.Add(envelopeMailbox);
         }
-        if (!SenderPolicy.IsAllowed(sender, delivery))
+        if (checkSender && !SenderPolicy.IsAllowed(sender, delivery))
             throw new DeliveryRejectedException($"Absender {sender} ist laut Konfiguration nicht erlaubt.");
 
         var mapping = delivery.SenderMappings.FirstOrDefault(m => string.Equals(m.From, sender, StringComparison.OrdinalIgnoreCase));
@@ -65,7 +78,7 @@ public static class MessagePreparer
             throw new DeliveryRejectedException("Die Mail hat keine Empfänger.");
 
         if (msg.Date == default) msg.Date = DateTimeOffset.Now;
-        if (string.IsNullOrEmpty(msg.MessageId)) msg.MessageId = MimeUtils.GenerateMessageId();
+        if (string.IsNullOrEmpty(msg.MessageId)) msg.MessageId = string.IsNullOrEmpty(messageId) ? MimeUtils.GenerateMessageId() : messageId;
 
         return new PreparedMessage(mailbox, sender);
     }

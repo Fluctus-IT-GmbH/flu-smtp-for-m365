@@ -12,8 +12,9 @@ public sealed class IpAllowList
     public IpAllowList(IEnumerable<string> entries)
     {
         var list = new List<IPNetwork>();
+        // /0 nie übernehmen, auch wenn es von Hand in config.json steht: Das wäre ein offenes Relay.
         foreach (var e in entries)
-            if (TryParseEntry(e.Trim(), out var net, out _)) list.Add(net);
+            if (e is not null && TryParseEntry(e.Trim(), out var net, out _) && net.PrefixLength > 0) list.Add(net);
         _networks = list;
     }
 

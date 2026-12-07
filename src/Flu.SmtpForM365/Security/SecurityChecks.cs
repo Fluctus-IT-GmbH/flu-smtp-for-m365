@@ -1,6 +1,7 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Flu.SmtpForM365.Configuration;
+using Flu.SmtpForM365.Installation;
 
 namespace Flu.SmtpForM365.Security;
 
@@ -19,8 +20,21 @@ public static class SecurityChecks
         ("S-1-5-4", "Interaktiv"),
     ];
 
-    public static IEnumerable<SecurityCheck> Run(AppPaths paths, RelaySettings settings, CertificateInfo graphCert)
+    public static IEnumerable<SecurityCheck> Run(AppPaths paths, RelaySettings settings, CertificateInfo graphCert,
+        IReadOnlyList<string>? configProblems = null, int unreadableMails = 0, IReadOnlyList<string>? broadAdminGroups = null)
     {
+        if (broadAdminGroups is { Count: > 0 })
+            yield return new SecurityCheck("Verwaltung", CheckLevel.Error,
+                $"Web:AdminGroups gibt die Verwaltung für „{string.Join("“, „", broadAdminGroups)}“ frei, also für praktisch alle Benutzer. " +
+                "Bitte in appsettings.local.json im Datenverzeichnis eine eigene Gruppe für die Relay-Administratoren eintragen.");
+        if (configProblems is { Count: > 0 })
+            yield return new SecurityCheck("Konfiguration", CheckLevel.Error,
+                string.Join(" ", configProblems) + " Ungültige Werte sind durch sichere ersetzt. Bitte unter „Einstellungen“ prüfen und speichern.");
+        if (unreadableMails > 0)
+            yield return new SecurityCheck("Warteschlange", CheckLevel.Error,
+                $"{unreadableMails} Mails konnten beim Start nicht gelesen werden und werden nicht zugestellt. Sie liegen weiter im Ordner „queue“. " +
+                "Nach einem Neustart des Dienstes liest das Relay sie erneut; das Protokoll nennt die betroffenen Dateien.");
+
         yield return CheckDataDirectory(paths.DataDirectory);
 
         if (!settings.Graph.IsConfigured)
@@ -61,7 +75,12 @@ public static class SecurityChecks
     {
         try
         {
-            var acl = new DirectoryInfo(dir).GetAccessControl(AccessControlSections.Access);
+            var acl = new DirectoryInfo(dir).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            var owner = acl.GetOwner(typeof(SecurityIdentifier));
+            if (!MachineSetup.IsTrustedOwner(owner, WindowsIdentity.GetCurrent().User))
+                return new SecurityCheck("Datenverzeichnis", CheckLevel.Error,
+                    $"{dir} gehört „{Describe(owner)}“. Als Besitzer kann sich dieses Konto jederzeit Zugriff auf die Mails geben. " +
+                    "Bitte die Installation reparieren (Apps → Installierte Apps → Ändern); sie überträgt den Besitz auf die Administratoren.");
             var rules = acl.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
             var broad = new List<string>();
             foreach (FileSystemAccessRule rule in rules)
@@ -83,5 +102,11 @@ public static class SecurityChecks
         {
             return new SecurityCheck("Datenverzeichnis", CheckLevel.Warning, "Rechte konnten nicht geprüft werden: " + ex.Message);
         }
+    }
+
+    private static string Describe(IdentityReference? id)
+    {
+        try { return id?.Translate(typeof(NTAccount)).Value ?? "unbekannt"; }
+        catch (Exception) { return id?.Value ?? "unbekannt"; }
     }
 }

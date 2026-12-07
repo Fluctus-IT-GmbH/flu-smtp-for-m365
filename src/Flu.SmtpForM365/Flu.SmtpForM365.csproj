@@ -30,4 +30,9 @@
     <InternalsVisibleTo Include="Flu.SmtpForM365.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Nur für die Entwicklung (Daten unter %TEMP%, Anmeldung abschaltbar): nie veröffentlichen, also auch nie ins MSI. -->
+    <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
 </Project>

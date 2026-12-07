@@ -24,7 +24,6 @@ public sealed class QueueWorker(
         TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(20), TimeSpan.FromMinutes(30), TimeSpan.FromHours(1),
     ];
 
-    private readonly ConcurrentDictionary<string, byte> _inProgress = new();
     private DateTimeOffset _lastHousekeeping = DateTimeOffset.MinValue;
 
     public string? LastError { get; private set; }
@@ -35,17 +34,21 @@ public sealed class QueueWorker(
         // Kürzere Aufbewahrung gilt sofort, nicht erst bei der nächsten Wartung.
         settings.Changed += OnSettingsChanged;
         var running = new List<Task>();
+        Task? large = null;
+        Task? waitTask = null;
         while (!stoppingToken.IsCancellationRequested)
         {
             running.RemoveAll(t => t.IsCompleted);
+            if (large is { IsCompleted: true }) large = null;
             var slots = settings.Current.Delivery.Parallelism - running.Count;
             if (slots > 0)
             {
-                var exclude = new HashSet<string>(_inProgress.Keys);
-                foreach (var entry in queue.Due(DateTimeOffset.UtcNow, exclude).Take(slots))
+                // Große Mails liegen beim Versand mehrfach im Speicher, daher immer nur eine gleichzeitig.
+                foreach (var entry in queue.ClaimDue(DateTimeOffset.UtcNow, slots, allowLarge: large is null))
                 {
-                    _inProgress[entry.Id] = 0;
-                    running.Add(Task.Run(() => ProcessAsync(entry, stoppingToken), CancellationToken.None));
+                    var task = Task.Run(() => ProcessAsync(entry, stoppingToken), CancellationToken.None);
+                    running.Add(task);
+                    if (MailQueue.IsLarge(entry)) large = task;
                 }
             }
 
@@ -56,7 +59,9 @@ public sealed class QueueWorker(
             }
 
             // Aufwachen bei neuer Mail, wenn eine Zustellung fertig ist, spätestens nach 5 Sekunden.
-            var waitTask = queue.WaitForWorkAsync(TimeSpan.FromSeconds(5), stoppingToken);
+            // Ein noch offener Warter wird weiterverwendet: Ein verwaister Warter würde sonst den nächsten Weckruf verbrauchen.
+            if (waitTask is null || waitTask.IsCompleted)
+                waitTask = queue.WaitForWorkAsync(TimeSpan.FromSeconds(5), stoppingToken);
             if (running.Count > 0) await Task.WhenAny(waitTask, Task.WhenAny(running));
             else await waitTask;
         }
@@ -112,11 +117,37 @@ public sealed class QueueWorker(
         }
         finally
         {
-            _inProgress.TryRemove(entry.Id, out _);
+            queue.EndDelivery(entry.Id);
         }
     }
 
     private async Task HandleFailureAsync(QueueEntry entry, Exception ex)
+    {
+        try
+        {
+            await RecordFailureAsync(entry, ex);
+        }
+        catch (Exception inner)
+        {
+            // Der Zustand ließ sich nicht speichern (Platte voll, Datei gesperrt). Ohne diese Bremse
+            // holt Due() die Mail sofort wieder und der Worker dreht ohne Pause im Kreis.
+            var delay = DelayFor(entry.Attempts, null);
+            queue.Defer(entry.Id, DateTimeOffset.UtcNow + delay);
+            LastError = "Zustand einer Mail konnte nicht gespeichert werden: " + inner.Message;
+            LastErrorAt = DateTimeOffset.UtcNow;
+            logger.LogError(inner, "Mail {Id}: Zustand konnte nicht gespeichert werden, neuer Versuch in {Delay}. Ursprünglicher Fehler: {Error}",
+                entry.Id, delay, ex.Message);
+        }
+    }
+
+    private static TimeSpan DelayFor(int attempts, TimeSpan? retryAfter)
+    {
+        // „Erneut senden“ während einer Zustellung setzt den Zähler auf 0, daher nach unten begrenzen.
+        var delay = Backoff[Math.Clamp(attempts - 1, 0, Backoff.Length - 1)];
+        return retryAfter is { } ra && ra > delay ? ra : delay;
+    }
+
+    private async Task RecordFailureAsync(QueueEntry entry, Exception ex)
     {
         var (permanent, message, retryAfter) = Classify(ex);
         LastError = message;
@@ -126,8 +157,7 @@ public sealed class QueueWorker(
         var maxAge = TimeSpan.FromHours(settings.Current.Delivery.MaxRetryHours);
         if (!permanent && age < maxAge)
         {
-            var delay = Backoff[Math.Min(entry.Attempts - 1, Backoff.Length - 1)];
-            if (retryAfter is { } ra && ra > delay) delay = ra;
+            var delay = DelayFor(entry.Attempts, retryAfter);
             queue.Update(entry with { LastError = message, NextAttemptAt = DateTimeOffset.UtcNow + delay });
             logger.LogWarning("Mail {Id}: Versuch {Attempt} fehlgeschlagen, neuer Versuch in {Delay}. {Error}",
                 entry.Id, entry.Attempts, delay, message);
@@ -137,17 +167,20 @@ public sealed class QueueWorker(
         var reason = permanent ? message : $"Nach {entry.Attempts} Versuchen über {age.TotalHours:0.#} Stunden aufgegeben. Letzter Fehler: {message}";
         var failed = queue.MarkFailed(entry.Id, reason);
         if (failed is null) return;
+        await delivery.DiscardDraftAsync(entry, CancellationToken.None);
         stats.Failed();
         logger.LogError("Mail {Id} ({From} → {Recipients}) endgültig fehlgeschlagen: {Error}",
             entry.Id, entry.HeaderFrom.Length > 0 ? entry.HeaderFrom : entry.EnvelopeFrom, string.Join(", ", entry.Recipients), reason);
 
-        if (entry.Origin != "notification")
+        if (entry.Origin != QueueEntry.NotificationOrigin)
             await notifier.NotifyFailureAsync(failed, queue.MessagePath(failed), CancellationToken.None);
     }
 
     internal static (bool Permanent, string Message, TimeSpan? RetryAfter) Classify(Exception ex) => ex switch
     {
         DeliveryRejectedException d => (true, d.Message, null),
+        // Nicht lesbare Adressen o. Ä. in der Mail: Ein weiterer Versuch ändert daran nichts.
+        MimeKit.ParseException p => (true, "Die Mail ist nicht verarbeitbar: " + p.Message, null),
         GraphException g when g.IsTransient => (false, Describe(g), g.RetryAfter),
         GraphException g => (true, Describe(g), null),
         GraphConfigurationException c => (false, c.Message, null),
@@ -155,6 +188,8 @@ public sealed class QueueWorker(
         MsalException m => (false, "Anmeldung an Microsoft 365 fehlgeschlagen: " + m.Message, null),
         HttpRequestException h => (false, "Netzwerkfehler: " + h.Message, null),
         TaskCanceledException => (false, "Zeitüberschreitung bei der Verbindung zu Microsoft 365.", null),
+        // Fehlt die Mail-Datei, hilft kein weiterer Versuch (z. B. von einem Virenscanner entfernt).
+        FileNotFoundException or DirectoryNotFoundException => (true, "Die Mail-Datei fehlt, vermutlich von einem Virenscanner oder von Hand entfernt.", null),
         IOException io => (false, "Dateifehler: " + io.Message, null),
         _ => (false, ex.GetType().Name + ": " + ex.Message, null),
     };

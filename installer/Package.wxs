@@ -19,8 +19,19 @@
                   DowngradeErrorMessage="Eine neuere Version von [ProductName] ist bereits installiert." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
-    <Launch Condition="Installed OR VersionNT64 &gt;= 603"
-            Message="[ProductName] benötigt Windows Server 2019 oder neuer (64 Bit)." />
+    <!-- Mindestens Windows Server 2019 bzw. Windows 10 Version 1809 (Build 17763), 64 Bit.
+         VersionNT und WindowsBuild taugen dafür nicht: Windows Installer meldet ab Windows 10 weiter 603 bzw. 9600.
+         Die echte Build-Nummer steht in der Registrierung (AppSearch läuft vor LaunchConditions). -->
+    <Property Id="FLU_WINDOWS_BUILD">
+      <RegistrySearch Id="WindowsBuildSearch"
+                      Root="HKLM"
+                      Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber"
+                      Type="raw"
+                      Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR (VersionNT64 &gt;= 603 AND FLU_WINDOWS_BUILD &gt;= 17763)"
+            Message="[ProductName] benötigt Windows Server 2019 oder neuer (Build 17763, 64 Bit)." />
 
     <Icon Id="app.ico" SourceFile="..\src\Flu.SmtpForM365\app.ico" />
     <Property Id="ARPPRODUCTICON" Value="app.ico" />
@@ -41,6 +52,8 @@
     <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
       <Files Include="$(var.PublishDir)**">
         <Exclude Files="$(var.PublishDir)Flu.SmtpForM365.exe" />
+        <!-- Nur für die Entwicklung (Daten unter %TEMP%); das Projekt veröffentlicht sie nicht, hier zur Sicherheit. -->
+        <Exclude Files="$(var.PublishDir)appsettings.Development.json" />
       </Files>
 
       <Component Id="ServiceExe">

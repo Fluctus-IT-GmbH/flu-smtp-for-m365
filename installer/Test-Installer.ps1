@@ -113,7 +113,8 @@ Check 'Lokale Gruppe vorhanden' { [bool](Get-LocalGroup -Name $AdminGroup -Error
 Check 'Firewall-Regel vorhanden' { [bool](Get-NetFirewallRule -DisplayName $FirewallRule -ErrorAction SilentlyContinue) }
 Check 'Ereignisquelle vorhanden' { [Diagnostics.EventLog]::SourceExists($ServiceName) }
 
-Check 'SMTP antwortet auf Port 25 (554, da keine IP freigegeben)' { (Get-SmtpBanner) -match '^(220|554)' }
+# Frische Installation: Die Freigabeliste ist leer, also weist der Dienst jede Verbindung mit 554 ab (auch 127.0.0.1).
+Check 'SMTP antwortet auf Port 25 mit 554 (keine IP freigegeben)' { (Get-SmtpBanner) -match '^554 5\.7\.1 ' }
 Check 'Verwaltung erreichbar' { Wait-Web 9025 }
 Check 'Verwaltung ohne Anmeldung gesperrt (401)' { (Get-WebStatus 9025) -eq 401 }
 Check 'Verwaltung mit Windows-Anmeldung als Administrator (200)' { (Get-WebStatus 9025 -UseDefaultCredentials) -eq 200 }

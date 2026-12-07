@@ -6,6 +6,7 @@
     Das Skript
       1. kopiert die Programmdateien und richtet den Windows-Dienst "FluSmtpForM365" ein.
          Der Dienst läuft unter dem eigenen virtuellen Konto "NT SERVICE\FluSmtpForM365", nicht als LocalSystem.
+         Eine Firewall-Regel gibt eingehendes TCP für das Programm frei (wie beim MSI).
       2. beschränkt das Datenverzeichnis (%ProgramData%\Fluctus\SmtpForM365) auf SYSTEM, Administratoren und den Dienst.
       3. erzeugt ein Zertifikat mit NICHT exportierbarem Schlüssel im Speicher LocalMachine\My.
          Nur der Dienst und Administratoren dürfen den Schlüssel lesen. Es gibt kein Client-Secret.
@@ -79,6 +80,7 @@ $AdminGroup     = 'Fluctus SMTP for Microsoft 365 Admins'
 $DataPath       = Join-Path $env:ProgramData 'Fluctus\SmtpForM365'
 $ConfigFile     = Join-Path $DataPath 'config.json'
 $ExePath        = Join-Path $InstallPath 'Flu.SmtpForM365.exe'
+$FirewallRule   = 'Fluctus SMTP for Microsoft 365 (SMTP)'   # derselbe Name wie beim MSI
 
 function Write-Step([string] $Text) { Write-Host "`n▸ $Text" -ForegroundColor Cyan }
 function Write-Ok([string] $Text)   { Write-Host "  ✓ $Text" -ForegroundColor Green }
@@ -90,6 +92,19 @@ Write-Step 'Voraussetzungen prüfen'
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Bitte die PowerShell als Administrator starten.'
+}
+# Gleiche Regeln wie in der Verwaltung: gültige Adresse oder Netz, kein /0 (würde jede Adresse freigeben).
+foreach ($entry in @($AllowList)) {
+    if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+    $parts = $entry.Trim() -split '/', 2
+    $ip = $null
+    if (-not [System.Net.IPAddress]::TryParse($parts[0], [ref] $ip)) { throw "Freigabe '$entry': keine gültige IP-Adresse." }
+    if ($parts.Count -eq 2) {
+        $max = if ($ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) { 32 } else { 128 }
+        if ($parts[1] -notmatch '^\d{1,3}$' -or [int] $parts[1] -lt 1 -or [int] $parts[1] -gt $max) {
+            throw "Freigabe '$entry': Das Präfix muss zwischen 1 und $max liegen. /0 würde jede Adresse freigeben."
+        }
+    }
 }
 if ($Microsoft365Only) {
     if ($SkipMicrosoft365) { throw '-Microsoft365Only und -SkipMicrosoft365 schließen sich aus.' }
@@ -133,13 +148,17 @@ if ($svc -and $svc.Status -ne 'Stopped') {
 if (-not $Microsoft365Only) {
 Write-Step 'Programm installieren'
 New-Item -ItemType Directory -Force -Path $InstallPath | Out-Null
-# appsettings.json beim Update behalten, falls dort der Web-Port angepasst wurde
-$keep = Join-Path $InstallPath 'appsettings.json'
-$keepContent = if (Test-Path $keep) { Get-Content $keep -Raw } else { $null }
-Get-ChildItem $InstallPath -Exclude 'appsettings.json' | Remove-Item -Recurse -Force
+# appsettings.json kommt bei jedem Update aus der neuen Version. Eigene Werte (z. B. ein anderer Web-Port) gehören in
+# appsettings.local.json im Datenverzeichnis, die bleibt erhalten. Eine geänderte alte Datei bleibt zum Vergleich liegen.
+$appSettings = Join-Path $InstallPath 'appsettings.json'
+$oldAppSettings = if (Test-Path $appSettings) { Get-Content $appSettings -Raw } else { $null }
+Get-ChildItem $InstallPath | Remove-Item -Recurse -Force
 Copy-Item (Join-Path $SourcePath '*') $InstallPath -Recurse -Force
-if ($keepContent) { Set-Content -Path $keep -Value $keepContent -Encoding UTF8 }
 Write-Ok "Dateien nach $InstallPath kopiert."
+if ($oldAppSettings -and (Test-Path $appSettings) -and $oldAppSettings -cne (Get-Content $appSettings -Raw)) {
+    Set-Content -Path "$appSettings.alt" -Value $oldAppSettings -Encoding UTF8 -NoNewline
+    Write-Note "appsettings.json durch die neue Version ersetzt, die alte liegt als appsettings.json.alt daneben. Eigene Werte bitte in $(Join-Path $DataPath 'appsettings.local.json') eintragen."
+}
 
 if (-not $svc) {
     New-Service -Name $ServiceName -BinaryPathName "`"$ExePath`"" -DisplayName 'Fluctus SMTP for Microsoft 365' `
@@ -150,6 +169,14 @@ if (-not $svc) {
 & sc.exe failure $ServiceName reset= 86400 actions= restart/60000/restart/60000/restart/300000 | Out-Null
 & sc.exe sidtype $ServiceName unrestricted | Out-Null
 Write-Ok "Dienst läuft unter $ServiceAccount, Neustart bei Absturz aktiv."
+
+# Dieselbe Regel wie beim MSI: eingehendes TCP für das Programm, nicht für einen Port. Der SMTP-Port lässt sich später in
+# der Verwaltung ändern; von außen lauscht der Dienst nur dort, die Verwaltung nur auf Loopback.
+& netsh.exe advfirewall firewall delete rule name="$FirewallRule" | Out-Null
+& netsh.exe advfirewall firewall add rule name="$FirewallRule" dir=in action=allow program="$ExePath" protocol=TCP profile=any enable=yes `
+    description="Eingehende SMTP-Verbindungen der Geräte (Freigabe pro IP in der Verwaltung)." | Out-Null
+if ($LASTEXITCODE -eq 0) { Write-Ok "Firewall-Regel `„$FirewallRule`“ für eingehendes SMTP angelegt." }
+else { Write-Warn "Firewall-Regel konnte nicht angelegt werden. Bitte eingehendes TCP für $ExePath freigeben." }
 }
 
 if (-not [Diagnostics.EventLog]::SourceExists($ServiceName)) {
@@ -160,7 +187,7 @@ if (-not [Diagnostics.EventLog]::SourceExists($ServiceName)) {
 # ---------------------------------------------------------------- Verwaltungsgruppe
 if (-not (Get-LocalGroup -Name $AdminGroup -ErrorAction SilentlyContinue)) {
     New-LocalGroup -Name $AdminGroup -Description 'Darf die Verwaltung von Fluctus SMTP for Microsoft 365 öffnen (http://localhost:9025).' | Out-Null
-    Write-Ok "Lokale Gruppe „$AdminGroup“ angelegt."
+    Write-Ok "Lokale Gruppe `„$AdminGroup`“ angelegt."
 }
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 if (-not (Get-LocalGroupMember -Group $AdminGroup -ErrorAction SilentlyContinue | Where-Object Name -eq $me)) {
@@ -171,25 +198,56 @@ if (-not (Get-LocalGroupMember -Group $AdminGroup -ErrorAction SilentlyContinue 
 # ---------------------------------------------------------------- Datenverzeichnis absichern
 Write-Step 'Datenverzeichnis absichern'
 New-Item -ItemType Directory -Force -Path $DataPath | Out-Null
+$trustedOwners = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+
+# Hat ein normaler Benutzer den übergeordneten Ordner angelegt (z. B. C:\ProgramData\Fluctus), gehört er ihm. Er könnte
+# das Datenverzeichnis dann umbenennen und durch ein eigenes ersetzen: Besitz übernehmen und seine Rechte entfernen.
+$parent = Split-Path -Path (Resolve-Path $DataPath).Path -Parent
+$systemFolders = @([IO.Path]::GetPathRoot($parent), $env:ProgramData, $env:ProgramFiles, $env:SystemRoot) | ForEach-Object { "$_".TrimEnd('\') }
+if ($parent -and $systemFolders -notcontains $parent.TrimEnd('\')) {
+    $parentOwner = (Get-Acl -Path $parent).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($trustedOwners -notcontains $parentOwner) {
+        & icacls.exe $parent /setowner '*S-1-5-32-544' /C /Q | Out-Null
+        & icacls.exe $parent /inheritance:d /C /Q | Out-Null
+        & icacls.exe $parent /remove "*$parentOwner" /C /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Besitz von $parent konnte nicht übernommen werden." }
+        Write-Warn "$parent gehörte $parentOwner. Besitz auf Administratoren übertragen, Rechte dieses Kontos entfernt."
+    }
+}
+
+# Besitzer der vorhandenen Einträge vorher festhalten: Was nicht von Administratoren oder dem Dienst stammt, wird gemeldet.
+$serviceSid = ([Security.Principal.NTAccount]$ServiceAccount).Translate([Security.Principal.SecurityIdentifier]).Value
+$foreign = @(@(Get-Item -Path $DataPath) + @(Get-ChildItem -Path $DataPath -Recurse -Force -ErrorAction SilentlyContinue) | Where-Object {
+    $acl = Get-Acl -Path $_.FullName -ErrorAction SilentlyContinue
+    $o = if ($acl) { $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value }
+    $o -and $trustedOwners -notcontains $o -and $o -ne $serviceSid
+})
+
+& icacls.exe $DataPath /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Besitz von $DataPath konnte nicht auf Administratoren übertragen werden." }
 & icacls.exe $DataPath /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${ServiceAccount}:(OI)(CI)M" /T /C /Q | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Rechte für $DataPath konnten nicht gesetzt werden." }
-Write-Ok "Zugriff auf $DataPath nur für SYSTEM, Administratoren und den Dienst."
+Write-Ok "Zugriff auf $DataPath nur für SYSTEM, Administratoren und den Dienst, Besitzer: Administratoren."
+if ($foreign.Count -gt 0) {
+    Write-Warn "$($foreign.Count) Einträge in $DataPath stammen nicht von einem Administrator, bitte prüfen: $(($foreign | Select-Object -First 10 -ExpandProperty FullName) -join ', ')"
+}
 
 # ---------------------------------------------------------------- Konfiguration laden
 $config = $null
 if (Test-Path $ConfigFile) { $config = Get-Content $ConfigFile -Raw | ConvertFrom-Json }
 if (-not $config) { $config = [pscustomobject]@{} }
+# Properties[...] statt Properties.Name: Bei einem leeren Objekt bricht Properties.Name unter StrictMode ab.
 foreach ($section in 'smtp', 'graph', 'delivery', 'notifications') {
-    if (-not ($config.PSObject.Properties.Name -contains $section)) {
+    if ($null -eq $config.PSObject.Properties[$section]) {
         $config | Add-Member -NotePropertyName $section -NotePropertyValue ([pscustomobject]@{})
     }
 }
 function Set-Cfg($obj, [string] $name, $value) {
-    if ($obj.PSObject.Properties.Name -contains $name) { $obj.$name = $value }
+    if ($null -ne $obj.PSObject.Properties[$name]) { $obj.$name = $value }
     else { $obj | Add-Member -NotePropertyName $name -NotePropertyValue $value }
 }
 function Get-Cfg($obj, [string] $name) {
-    if ($obj.PSObject.Properties.Name -contains $name) { return $obj.$name } else { return $null }
+    if ($null -ne $obj.PSObject.Properties[$name]) { return $obj.$name } else { return $null }
 }
 
 if ($PSBoundParameters.ContainsKey('Port')) { Set-Cfg $config.smtp 'port' $Port }
@@ -258,14 +316,14 @@ if (-not $SkipMicrosoft365) {
     if (-not $app) {
         $app = New-MgApplication -DisplayName $AppName -SignInAudience 'AzureADMyOrg' -KeyCredentials @($keyCred) `
             -Notes 'Fluctus SMTP for Microsoft 365. Rechte ausschließlich über Exchange-RBAC für Anwendungen (keine API-Berechtigungen in Entra ID).'
-        Write-Ok "Anwendung „$AppName“ angelegt ($($app.AppId))."
+        Write-Ok "Anwendung `„$AppName`“ angelegt ($($app.AppId))."
     } else {
         $existing = @($app.KeyCredentials | Where-Object { $_.CustomKeyIdentifier -and ([Convert]::ToBase64String($_.CustomKeyIdentifier) -eq [Convert]::ToBase64String($cert.GetCertHash())) })
         if ($existing.Count -eq 0) {
             Update-MgApplication -ApplicationId $app.Id -KeyCredentials @($keyCred)
             Write-Ok 'Zertifikat bei der Anwendung hinterlegt (alte Zertifikate entfernt).'
         } else {
-            Write-Ok "Anwendung „$($app.DisplayName)“ ist eingerichtet ($($app.AppId))."
+            Write-Ok "Anwendung `„$($app.DisplayName)`“ ist eingerichtet ($($app.AppId))."
         }
     }
 
@@ -304,16 +362,20 @@ if (-not $SkipMicrosoft365) {
         if (-not $SenderGroup) { throw 'Bitte -SenderGroup oder -AllMailboxes angeben.' }
         $group = Get-DistributionGroup -Identity $SenderGroup -ErrorAction Stop
         if ($group.RecipientTypeDetails -ne 'MailUniversalSecurityGroup') {
-            Write-Warn "„$SenderGroup“ ist keine E-Mail-aktivierte Sicherheitsgruppe ($($group.RecipientTypeDetails)). Empfohlen ist eine Sicherheitsgruppe."
+            Write-Warn "`„$SenderGroup`“ ist keine E-Mail-aktivierte Sicherheitsgruppe ($($group.RecipientTypeDetails)). Empfohlen ist eine Sicherheitsgruppe."
         }
         Write-Ok "Gruppe: $($group.DisplayName) ($($group.PrimarySmtpAddress))"
 
         $scopeName = "Fluctus SMTP for Microsoft 365 $env:COMPUTERNAME"
-        $filter = "MemberOfGroup -eq '$($group.DistinguishedName)'"
+        # Hochkommas im DN verdoppeln (auch typografische): Ein Name wie O'Neil würde den OPATH-Filter sonst abbrechen
+        # oder um weitere Bedingungen erweitern.
+        $quotes = "'" + [char]0x2018 + [char]0x2019 + [char]0x201A + [char]0x201B
+        $dnLiteral = $group.DistinguishedName -replace "([$quotes])", '$1$1'
+        $filter = "MemberOfGroup -eq '$dnLiteral'"
         $scope = Get-ManagementScope -Identity $scopeName -ErrorAction SilentlyContinue
         if (-not $scope) {
             $scope = New-ManagementScope -Name $scopeName -RecipientRestrictionFilter $filter
-            Write-Ok "Verwaltungsbereich „$scopeName“ angelegt."
+            Write-Ok "Verwaltungsbereich `„$scopeName`“ angelegt."
         } elseif ($scope.RecipientFilter -ne $filter) {
             Set-ManagementScope -Identity $scopeName -RecipientRestrictionFilter $filter
             Write-Ok 'Verwaltungsbereich auf die Gruppe aktualisiert.'
@@ -336,16 +398,16 @@ if (-not $SkipMicrosoft365) {
             $assign = @{ App = $exoSp.Identity; Role = $role }
             if ($scopeName) { $assign.CustomResourceScope = $scopeName }
             New-ManagementRoleAssignment @assign | Out-Null
-            Write-Ok "Rolle „$role“ vergeben."
+            Write-Ok "Rolle `„$role`“ vergeben."
         } else {
-            Write-Ok "Rolle „$role“ ist bereits vergeben."
+            Write-Ok "Rolle `„$role`“ ist bereits vergeben."
         }
     }
     # Beim Wechsel zwischen Gruppe und allen Postfächern die Rechte mit dem alten Bereich entfernen.
     foreach ($old in $assigned | Where-Object { $_.Role -in $ourRoles -and -not (& $sameScope $_) }) {
         Remove-ManagementRoleAssignment -Identity $old.Name -Confirm:$false
         $oldScope = if ($old.CustomResourceScope) { $old.CustomResourceScope } else { 'alle Postfächer' }
-        Write-Ok "Alte Rolle „$($old.Role)“ ($oldScope) entfernt."
+        Write-Ok "Alte Rolle `„$($old.Role)`“ ($oldScope) entfernt."
     }
     foreach ($extra in $assigned | Where-Object { $_.Role -notin $ourRoles }) {
         Write-Warn "Zusätzliche Rolle gefunden: $($extra.Role) ($($extra.CustomResourceScope)). Bitte prüfen, ob sie nötig ist."

@@ -44,8 +44,14 @@ public static class MachineSetup
         {
             var serviceSid = (SecurityIdentifier)new NTAccount(ServiceAccount).Translate(typeof(SecurityIdentifier));
             var dataDir = AppPaths.DefaultDataDirectory;
-            SecureDirectory(dataDir, serviceSid);
-            log.WriteLine($"Datenverzeichnis {dataDir} auf SYSTEM, Administratoren und den Dienst beschränkt.");
+            var parent = Path.GetDirectoryName(dataDir);
+            if (parent is not null && ClaimParent(parent) is { } previousOwner)
+                log.WriteLine($"Warnung: {parent} gehörte {previousOwner}. Besitz auf Administratoren übertragen, Rechte dieses Kontos entfernt.");
+            var foreign = SecureDirectory(dataDir, serviceSid);
+            log.WriteLine($"Datenverzeichnis {dataDir} auf SYSTEM, Administratoren und den Dienst beschränkt, Besitzer: Administratoren.");
+            if (foreign.Count > 0)
+                log.WriteLine($"Warnung: {foreign.Count} Einträge im Datenverzeichnis stammen nicht von einem Administrator, bitte prüfen: " +
+                              string.Join(", ", foreign.Take(10)) + (foreign.Count > 10 ? ", …" : ""));
 
             Run(log, "sc.exe", $"config {ServiceName} start= delayed-auto");
             Run(log, "sc.exe", $"sidtype {ServiceName} unrestricted");
@@ -70,6 +76,9 @@ public static class MachineSetup
             }
 
             var exe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Flu.SmtpForM365.exe");
+            // Regel für das Programm, nicht für einen Port: Der SMTP-Port lässt sich später in der Verwaltung ändern, und das
+            // Dienstkonto darf keine Firewall-Regeln anpassen. Von außen lauscht der Dienst nur auf dem SMTP-Port, die
+            // Verwaltung nur auf Loopback. Die Freigabe pro IP prüft das Relay selbst. Das Installationsskript legt dieselbe Regel an.
             Run(log, "netsh.exe", $"advfirewall firewall delete rule name=\"{FirewallRuleName}\"", ignoreExitCode: true);
             Run(log, "netsh.exe", $"advfirewall firewall add rule name=\"{FirewallRuleName}\" dir=in action=allow " +
                                   $"program=\"{exe}\" protocol=TCP profile=any enable=yes " +
@@ -118,37 +127,99 @@ public static class MachineSetup
         return errors == 0 ? 0 : 2;
     }
 
-    /// <summary>Vollzugriff für SYSTEM und Administratoren, Ändern für den Dienst, keine Vererbung von oben.</summary>
-    internal static void SecureDirectory(string path, SecurityIdentifier serviceSid)
+    private static readonly SecurityIdentifier Administrators = new(WellKnownSidType.BuiltinAdministratorsSid, null);
+    private static readonly SecurityIdentifier LocalSystem = new(WellKnownSidType.LocalSystemSid, null);
+    private static readonly SecurityIdentifier TrustedInstaller = new("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+
+    /// <summary>Besitzer, denen das Relay vertraut: SYSTEM, Administratoren, TrustedInstaller und das übergebene Konto.</summary>
+    internal static bool IsTrustedOwner(IdentityReference? owner, SecurityIdentifier? self = null) =>
+        owner is SecurityIdentifier sid && (sid == Administrators || sid == LocalSystem || sid == TrustedInstaller || sid == self);
+
+    /// <summary>
+    /// Vollzugriff für SYSTEM und Administratoren, Ändern für den Dienst, keine Vererbung von oben.
+    /// Besitzer werden Administratoren: Wer den Ordner vorab angelegt hat, könnte sich als Besitzer sonst jederzeit
+    /// wieder Zugriff geben. Gibt die Einträge zurück, die vorher einem anderen Konto gehörten.
+    /// </summary>
+    /// <param name="owner">Nur für Tests ohne erhöhte Rechte: anderer Besitzer als die Administratoren.</param>
+    internal static List<string> SecureDirectory(string path, SecurityIdentifier serviceSid, SecurityIdentifier? owner = null)
     {
+        owner ??= Administrators;
         var dir = Directory.CreateDirectory(path);
+        var foreign = new List<string>();
+        var dirOwner = OwnerOf(dir);
+        if (!IsTrustedOwner(dirOwner, owner)) foreign.Add(dir.FullName);
+
         var security = new DirectorySecurity();
+        if (dirOwner != owner) security.SetOwner(owner);
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+        security.AddAccessRule(new FileSystemAccessRule(LocalSystem,
             FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+        security.AddAccessRule(new FileSystemAccessRule(Administrators,
             FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
         security.AddAccessRule(new FileSystemAccessRule(serviceSid,
             FileSystemRights.Modify | FileSystemRights.Synchronize, inherit, PropagationFlags.None, AccessControlType.Allow));
         dir.SetAccessControl(security);
 
-        // Bereits vorhandene Dateien und Ordner erben nur die neuen Rechte.
+        // Bereits vorhandene Dateien und Ordner erben nur die neuen Rechte und gehören danach den Administratoren.
+        // Dateien des Dienstes (Warteschlange, Protokolle) sind unverdächtig.
         foreach (var entry in dir.EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
         {
-            if (entry is DirectoryInfo d)
+            var current = OwnerOf(entry);
+            if (!IsTrustedOwner(current, serviceSid) && !IsTrustedOwner(current, owner)) foreign.Add(entry.FullName);
+            FileSystemSecurity s = entry is DirectoryInfo ? new DirectorySecurity() : new FileSecurity();
+            // Den Besitzer nur schreiben, wenn er sich ändert: Das braucht WRITE_OWNER, auch wenn er gleich bliebe.
+            if (current != owner) s.SetOwner(owner);
+            s.SetAccessRuleProtection(false, false);
+            switch (entry)
             {
-                var s = new DirectorySecurity();
-                s.SetAccessRuleProtection(false, false);
-                d.SetAccessControl(s);
-            }
-            else if (entry is FileInfo f)
-            {
-                var s = new FileSecurity();
-                s.SetAccessRuleProtection(false, false);
-                f.SetAccessControl(s);
+                case DirectoryInfo d: d.SetAccessControl((DirectorySecurity)s); break;
+                case FileInfo f: f.SetAccessControl((FileSecurity)s); break;
             }
         }
+        return foreign;
+    }
+
+    private static IdentityReference? OwnerOf(FileSystemInfo entry) => entry switch
+    {
+        DirectoryInfo d => d.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)),
+        FileInfo f => f.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)),
+        _ => null,
+    };
+
+    /// <summary>
+    /// Übergeordneter Ordner (C:\ProgramData\Fluctus): Hat ihn ein normaler Benutzer angelegt, gehört er ihm, und er könnte
+    /// das Datenverzeichnis umbenennen und durch ein eigenes ersetzen. Dann Besitz übernehmen und seine Rechte entfernen.
+    /// Wurzeln und Systemordner wie C:\ProgramData bleiben unberührt. Gibt den bisherigen Besitzer zurück, wenn etwas geändert wurde.
+    /// </summary>
+    internal static string? ClaimParent(string parent, SecurityIdentifier? owner = null)
+    {
+        owner ??= Administrators;
+        var info = new DirectoryInfo(parent);
+        if (!info.Exists || info.Parent is null || IsSystemFolder(info.FullName)) return null;
+
+        if (info.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier previous
+            || IsTrustedOwner(previous, owner)) return null;
+
+        // Geerbte Regeln als eigene übernehmen, damit sich die Regel für den bisherigen Besitzer (CREATOR OWNER) entfernen lässt.
+        var acl = info.GetAccessControl(AccessControlSections.Access);
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: true);
+        info.SetAccessControl(acl);
+        acl = info.GetAccessControl(AccessControlSections.Access);
+        acl.PurgeAccessRules(previous);
+        acl.SetOwner(owner);
+        info.SetAccessControl(acl);
+        try { return previous.Translate(typeof(NTAccount)).Value; }
+        catch (IdentityNotMappedException) { return previous.Value; }
+    }
+
+    private static bool IsSystemFolder(string path)
+    {
+        var p = Path.TrimEndingDirectorySeparator(path);
+        var root = Path.GetPathRoot(p);
+        if (root is not null && string.Equals(Path.TrimEndingDirectorySeparator(root), p, StringComparison.OrdinalIgnoreCase)) return true;
+        return new[] { Environment.SpecialFolder.CommonApplicationData, Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.Windows }
+            .Any(f => string.Equals(Path.TrimEndingDirectorySeparator(Environment.GetFolderPath(f)), p, StringComparison.OrdinalIgnoreCase));
     }
 
     private static void Run(TextWriter log, string file, string arguments, bool ignoreExitCode = false)

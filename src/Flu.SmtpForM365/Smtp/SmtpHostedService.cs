@@ -128,7 +128,7 @@ public sealed class SmtpHostedService : BackgroundService
             .Build();
 
         var provider = new SmtpServer.ComponentModel.ServiceProvider();
-        provider.Add(new AllowListEndpointListenerFactory(() => _allowList, _logger, _stats));
+        provider.Add(new AllowListEndpointListenerFactory(() => _allowList, _logger, _stats, max));
         provider.Add(new RelayMailboxFilter(_settings, _logger));
         provider.Add(new QueueingMessageStore(_queue, _settings, _stats, _logger));
 

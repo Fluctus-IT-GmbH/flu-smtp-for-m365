@@ -1,9 +1,12 @@
+using System.Buffers;
 using System.Text.Json;
 using Flu.SmtpForM365.Configuration;
 
 namespace Flu.SmtpForM365.Queue;
 
 public enum QueueState { Pending, Failed }
+
+public enum QueueActionResult { Done, NotFound, Busy }
 
 /// <summary>Begleitdaten einer Mail in der Warteschlange (liegt als .json neben der .eml).</summary>
 public sealed record QueueEntry
@@ -23,8 +26,14 @@ public sealed record QueueEntry
     public DateTimeOffset? FailedAt { get; init; }
     /// <summary>Kennzeichnet interne Mails (Testmail, Benachrichtigung), die nicht über SMTP kamen.</summary>
     public string Origin { get; init; } = "smtp";
+    public const string NotificationOrigin = "notification";
     /// <summary>Stand des Entwurfs beim Versand großer Mails, damit Wiederholungen nicht doppelt zustellen.</summary>
     public DraftProgress? Draft { get; init; }
+    /// <summary>
+    /// Beim Empfang vergebene Message-ID, falls die Mail keine hatte. Jeder Versuch nutzt dieselbe,
+    /// damit Exchange eine doppelt angekommene Mail erkennen kann. Fehlt bei älteren Einträgen.
+    /// </summary>
+    public string? MessageId { get; init; }
 }
 
 public sealed record DraftProgress
@@ -49,6 +58,11 @@ public sealed class MailQueue
     private readonly Lock _lock = new();
     private readonly Dictionary<string, QueueEntry> _entries = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _signal = new(0);
+    private readonly HashSet<string> _unreadable = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _delivering = new(StringComparer.Ordinal);
+
+    /// <summary>Mails, deren Begleitdatei beim Start nicht lesbar war. Sie bleiben liegen und erscheinen nicht in der Warteschlange.</summary>
+    public int UnreadableCount => _unreadable.Count;
 
     public MailQueue(AppPaths paths, ILogger<MailQueue> logger)
     {
@@ -62,7 +76,11 @@ public sealed class MailQueue
     public string MessagePath(QueueEntry e) =>
         Path.Combine(e.State == QueueState.Pending ? _paths.QueueDirectory : _paths.FailedDirectory, e.Id + ".eml");
 
-    public async Task<QueueEntry> EnqueueAsync(ReadOnlyMemory<byte> message, QueueEntry entry, CancellationToken ct)
+    public Task<QueueEntry> EnqueueAsync(ReadOnlyMemory<byte> message, QueueEntry entry, CancellationToken ct) =>
+        EnqueueAsync(new ReadOnlySequence<byte>(message), entry, ct);
+
+    /// <summary>Nimmt den SMTP-Puffer direkt entgegen, ohne ihn vorher in ein Array zu kopieren.</summary>
+    public async Task<QueueEntry> EnqueueAsync(ReadOnlySequence<byte> message, QueueEntry entry, CancellationToken ct)
     {
         var id = $"{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}";
         entry = entry with
@@ -76,7 +94,7 @@ public sealed class MailQueue
         var tmpEml = emlPath + ".tmp";
         await using (var fs = new FileStream(tmpEml, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous))
         {
-            await fs.WriteAsync(message, ct);
+            foreach (var segment in message) await fs.WriteAsync(segment, ct);
             await fs.FlushAsync(ct);
             fs.Flush(flushToDisk: true);
         }
@@ -104,13 +122,45 @@ public sealed class MailQueue
         lock (_lock) return _entries.GetValueOrDefault(id);
     }
 
-    public IReadOnlyList<QueueEntry> Due(DateTimeOffset now, ISet<string> exclude)
+    /// <summary>
+    /// Fällige Mails für die Zustellung übernehmen. Bis <see cref="EndDelivery"/> gelten sie als „wird zugestellt“:
+    /// Kein zweiter Worker greift sie, Löschen und Erneut senden werden abgelehnt.
+    /// </summary>
+    /// <param name="allowLarge">false: keine große Mail übernehmen; true: höchstens eine.</param>
+    public IReadOnlyList<QueueEntry> ClaimDue(DateTimeOffset now, int max, bool allowLarge = true)
     {
         lock (_lock)
-            return _entries.Values
-                .Where(e => e.State == QueueState.Pending && e.NextAttemptAt <= now && !exclude.Contains(e.Id))
-                .OrderBy(e => e.NextAttemptAt)
-                .ToList();
+        {
+            var due = new List<QueueEntry>();
+            var candidates = _entries.Values
+                .Where(e => e.State == QueueState.Pending && e.NextAttemptAt <= now && !_delivering.Contains(e.Id))
+                .OrderBy(e => e.NextAttemptAt);
+            foreach (var e in candidates)
+            {
+                if (due.Count >= max) break;
+                if (IsLarge(e))
+                {
+                    if (!allowLarge) continue;
+                    allowLarge = false;
+                }
+                due.Add(e);
+            }
+            foreach (var e in due) _delivering.Add(e.Id);
+            return due;
+        }
+    }
+
+    /// <summary>Große Mails gehen über einen Entwurf und belegen beim Versand viel Speicher.</summary>
+    public static bool IsLarge(QueueEntry e) => e.Size > RelayLimits.DirectSendMaxBytes;
+
+    public void EndDelivery(string id)
+    {
+        lock (_lock) _delivering.Remove(id);
+    }
+
+    public bool IsDelivering(string id)
+    {
+        lock (_lock) return _delivering.Contains(id);
     }
 
     public (int Pending, int Failed) Counts()
@@ -120,14 +170,26 @@ public sealed class MailQueue
                     _entries.Values.Count(e => e.State == QueueState.Failed));
     }
 
+    /// <summary>
+    /// Übernimmt den neuen Stand und schreibt ihn in die Begleitdatei. Der Stand im Speicher gilt auch dann,
+    /// wenn das Schreiben scheitert (Platte voll): Versuchszähler und Wartezeit bleiben so richtig.
+    /// </summary>
     public void Update(QueueEntry entry)
     {
         lock (_lock)
         {
             if (!_entries.ContainsKey(entry.Id)) return;
-            WriteMeta(entry.State == QueueState.Pending ? _paths.QueueDirectory : _paths.FailedDirectory, entry);
             _entries[entry.Id] = entry;
+            WriteMeta(entry.State == QueueState.Pending ? _paths.QueueDirectory : _paths.FailedDirectory, entry);
         }
+    }
+
+    /// <summary>Verschiebt den nächsten Versuch nur im Speicher, wenn die Begleitdatei gerade nicht geschrieben werden kann.</summary>
+    public void Defer(string id, DateTimeOffset nextAttempt)
+    {
+        lock (_lock)
+            if (_entries.TryGetValue(id, out var e) && e.State == QueueState.Pending)
+                _entries[id] = e with { NextAttemptAt = nextAttempt };
     }
 
     public void Complete(string id)
@@ -144,20 +206,42 @@ public sealed class MailQueue
         lock (_lock)
         {
             if (!_entries.TryGetValue(id, out var e) || e.State == QueueState.Failed) return null;
-            var failed = e with { State = QueueState.Failed, LastError = error, FailedAt = DateTimeOffset.UtcNow };
-            File.Move(Path.Combine(_paths.QueueDirectory, id + ".eml"), Path.Combine(_paths.FailedDirectory, id + ".eml"), overwrite: true);
+            // Den Entwurf räumt der Worker auf. Ohne Verweis darauf beginnt „Erneut senden“ sauber von vorn,
+            // statt einen gelöschten Entwurf für gesendet zu halten.
+            var failed = e with { State = QueueState.Failed, LastError = error, FailedAt = DateTimeOffset.UtcNow, Draft = null };
+            var source = Path.Combine(_paths.QueueDirectory, id + ".eml");
+            if (!File.Exists(source))
+            {
+                // Ohne Mail-Datei gibt es nichts aufzubewahren. Den Auftrag entfernen, statt ihn endlos erneut zu versuchen.
+                _logger.LogError("Mail {Id}: Die Mail-Datei fehlt, der Auftrag wird aus der Warteschlange entfernt.", id);
+                TryDelete(Path.Combine(_paths.QueueDirectory, id + ".json"));
+                _entries.Remove(id);
+                return failed;
+            }
+
+            // Reihenfolge so, dass ein Absturz an jeder Stelle die Mail erhält: neue Begleitdatei, Mail, alte Begleitdatei.
             WriteMeta(_paths.FailedDirectory, failed);
+            try
+            {
+                File.Move(source, Path.Combine(_paths.FailedDirectory, id + ".eml"), overwrite: true);
+            }
+            catch
+            {
+                TryDelete(Path.Combine(_paths.FailedDirectory, id + ".json"));
+                throw;
+            }
             TryDelete(Path.Combine(_paths.QueueDirectory, id + ".json"));
             _entries[id] = failed;
             return failed;
         }
     }
 
-    public bool Retry(string id)
+    public QueueActionResult Retry(string id)
     {
         lock (_lock)
         {
-            if (!_entries.TryGetValue(id, out var e)) return false;
+            if (!_entries.TryGetValue(id, out var e)) return QueueActionResult.NotFound;
+            if (_delivering.Contains(id)) return QueueActionResult.Busy;
             var pending = e with
             {
                 State = QueueState.Pending,
@@ -166,25 +250,40 @@ public sealed class MailQueue
                 FailedAt = null,
                 ReceivedAt = e.State == QueueState.Failed ? DateTimeOffset.UtcNow : e.ReceivedAt,
             };
+            // Wie bei MarkFailed: erst die neue Begleitdatei, dann die Mail, zuletzt die alte Begleitdatei.
+            WriteMeta(_paths.QueueDirectory, pending);
             if (e.State == QueueState.Failed)
             {
-                File.Move(Path.Combine(_paths.FailedDirectory, id + ".eml"), Path.Combine(_paths.QueueDirectory, id + ".eml"), overwrite: true);
+                try
+                {
+                    File.Move(Path.Combine(_paths.FailedDirectory, id + ".eml"), Path.Combine(_paths.QueueDirectory, id + ".eml"), overwrite: true);
+                }
+                catch
+                {
+                    TryDelete(Path.Combine(_paths.QueueDirectory, id + ".json"));
+                    throw;
+                }
                 TryDelete(Path.Combine(_paths.FailedDirectory, id + ".json"));
             }
-            WriteMeta(_paths.QueueDirectory, pending);
             _entries[id] = pending;
         }
         _signal.Release();
-        return true;
+        return QueueActionResult.Done;
     }
 
-    public bool Delete(string id)
+    /// <param name="removed">Der gelöschte Eintrag, z. B. um einen begonnenen Entwurf aufzuräumen.</param>
+    public QueueActionResult Delete(string id, out QueueEntry? removed)
     {
+        removed = null;
         lock (_lock)
         {
-            if (!_entries.Remove(id, out var e)) return false;
+            if (!_entries.TryGetValue(id, out var e)) return QueueActionResult.NotFound;
+            // Während der Zustellung ist die Mail-Datei offen und die Mail evtl. schon bei Microsoft 365.
+            if (_delivering.Contains(id)) return QueueActionResult.Busy;
+            _entries.Remove(id);
             DeleteFiles(e.State == QueueState.Pending ? _paths.QueueDirectory : _paths.FailedDirectory, id);
-            return true;
+            removed = e;
+            return QueueActionResult.Done;
         }
     }
 
@@ -194,8 +293,7 @@ public sealed class MailQueue
         List<string> ids;
         lock (_lock)
             ids = _entries.Values.Where(e => e.State == QueueState.Failed && (e.FailedAt ?? e.ReceivedAt) < cutoff).Select(e => e.Id).ToList();
-        foreach (var id in ids) Delete(id);
-        return ids.Count;
+        return ids.Count(id => Delete(id, out _) == QueueActionResult.Done);
     }
 
     private void LoadFrom(string dir, QueueState state)
@@ -217,7 +315,9 @@ public sealed class MailQueue
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Begleitdatei {File} ist beschädigt und wird übersprungen.", json);
+                // Mail nicht anfassen: Die Datei kann nur vorübergehend gesperrt sein (Virenscanner, Sicherung).
+                _unreadable.Add(id);
+                _logger.LogError(ex, "Begleitdatei {File} ist nicht lesbar. Die Mail bleibt liegen und wird beim nächsten Start erneut gelesen.", json);
             }
         }
     }
@@ -228,7 +328,7 @@ public sealed class MailQueue
         foreach (var eml in Directory.EnumerateFiles(dir, "*.eml"))
         {
             var id = Path.GetFileNameWithoutExtension(eml);
-            if (!_entries.ContainsKey(id))
+            if (!_entries.ContainsKey(id) && !_unreadable.Contains(id))
             {
                 // Mail ohne Begleitdatei: Der Client hat dafür nie ein OK bekommen und sendet erneut.
                 _logger.LogWarning("Unvollständig angenommene Mail verworfen: {File}", eml);
