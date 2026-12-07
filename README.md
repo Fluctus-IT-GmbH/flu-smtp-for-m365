@@ -1,6 +1,6 @@
 # Fluctus SMTP for Microsoft 365
 
-[![Build und Tests](https://github.com/SvenBalje/flu-smtp-for-m365/actions/workflows/build.yml/badge.svg)](https://github.com/SvenBalje/flu-smtp-for-m365/actions/workflows/build.yml)
+[![Build und Tests](https://github.com/Fluctus-IT-GmbH/flu-smtp-for-m365/actions/workflows/build.yml/badge.svg)](https://github.com/Fluctus-IT-GmbH/flu-smtp-for-m365/actions/workflows/build.yml)
 [![Lizenz: Apache 2.0](https://img.shields.io/badge/Lizenz-Apache%202.0-0A56C7.svg)](LICENSE)
 
 Scanner, Multifunktionsgeräte, Fachanwendungen und Überwachungssysteme senden ihre Mails per SMTP an das Relay.
@@ -27,7 +27,7 @@ No SMTP AUTH, no basic authentication and no inbound connector are required.
 - **Local web console** on `http://localhost:9025` with Windows authentication.
 - **No phone-home:** the service connects to Microsoft 365 only. No telemetry, no self-updater.
 
-Installation: MSI package from the [releases](https://github.com/SvenBalje/flu-smtp-for-m365/releases), built and
+Installation: MSI package from the [releases](https://github.com/Fluctus-IT-GmbH/flu-smtp-for-m365/releases), built and
 test-installed by GitHub Actions. Requirements: Windows Server 2019 or later (x64); the .NET runtime is included. The user interface and the
 documentation below are in German. Licensed under the [Apache License 2.0](LICENSE).
 
@@ -35,7 +35,7 @@ documentation below are in German. Licensed under the [Apache License 2.0](LICEN
 
 ---
 
-**Handbuch:** Jedes [Release](https://github.com/SvenBalje/flu-smtp-for-m365/releases) enthält das Handbuch
+**Handbuch:** Jedes [Release](https://github.com/Fluctus-IT-GmbH/flu-smtp-for-m365/releases) enthält das Handbuch
 `Fluctus-SMTP-for-Microsoft-365-Handbuch.pdf` mit Installation, Einrichtung, Betrieb und Fehlerbehebung
 (Quelle: [docs/handbuch/Handbuch.md](docs/handbuch/Handbuch.md)).
 
@@ -50,7 +50,7 @@ documentation below are in German. Licensed under the [Apache License 2.0](LICEN
 | Rechte in Microsoft 365 | Exchange-RBAC für Anwendungen, begrenzt auf die Postfächer einer Gruppe |
 | Mailgröße | bis ca. 3 MB (nur *Mail.Send*), umschaltbar auf bis zu 150 MB (zusätzlich *Mail.ReadWrite*) |
 | Verwaltung | Weboberfläche unter `http://localhost:9025`, nur auf dem Server selbst, Windows-Anmeldung |
-| Installation | MSI-Paket aus den [Releases](https://github.com/SvenBalje/flu-smtp-for-m365/releases), auch unbeaufsichtigt (`msiexec /qn`) |
+| Installation | MSI-Paket aus den [Releases](https://github.com/Fluctus-IT-GmbH/flu-smtp-for-m365/releases), auch unbeaufsichtigt (`msiexec /qn`) |
 | Einrichtung | Assistent in der Verwaltung: als Administrator anmelden, den Rest richtet das Relay ein. Alternativ per PowerShell-Skript. |
 | Daten | `%ProgramData%\Fluctus\SmtpForM365` (Konfiguration, Warteschlange, Protokolle) |
 
@@ -114,7 +114,7 @@ Gerät ──SMTP──▶ Freigabeliste (IP) ──▶ Absenderprüfung ──�
 
 ### 1. Programm installieren
 
-Das MSI-Paket aus den [Releases](https://github.com/SvenBalje/flu-smtp-for-m365/releases) laden und die
+Das MSI-Paket aus den [Releases](https://github.com/Fluctus-IT-GmbH/flu-smtp-for-m365/releases) laden und die
 Prüfsumme mit `SHA256SUMS.txt` vergleichen:
 
 ```powershell
@@ -381,7 +381,7 @@ Administrator darf, und nur, solange er angemeldet ist.
 Client-ID als GitHub-Variable `SETUP_CLIENT_ID` ein. Ab dem nächsten Release ist der Assistent in jedem MSI aktiv.
 
 ```powershell
-.\tools\Register-SetupApp.ps1 -GitHubRepository SvenBalje/flu-smtp-for-m365
+.\tools\Register-SetupApp.ps1 -GitHubRepository Fluctus-IT-GmbH/flu-smtp-for-m365
 ```
 
 Es braucht das Modul `Microsoft.Graph.Authentication` und ein Konto mit der Rolle *Anwendungsadministrator*.
