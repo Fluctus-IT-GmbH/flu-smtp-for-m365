@@ -6,6 +6,7 @@ using Flu.SmtpForM365.Configuration;
 using Flu.SmtpForM365.Queue;
 using Flu.SmtpForM365.Security;
 using MimeKit;
+using MimeKit.Utils;
 using SmtpServer;
 using SmtpServer.IO;
 using SmtpServer.Mail;
@@ -26,14 +27,15 @@ internal static class SessionExtensions
 /// <summary>
 /// Prüft die Absender-IP direkt beim Verbindungsaufbau. Nicht freigegebene Clients bekommen
 /// „554“ und werden getrennt, bevor sie überhaupt einen SMTP-Befehl senden können.
+/// Freigegebene Verbindungen bekommen einen Wächter für die Größengrenze (<see cref="SizeGuardPipe"/>).
 /// </summary>
-internal sealed class AllowListEndpointListenerFactory(Func<IpAllowList> allowList, ILogger logger, RelayStats stats)
+internal sealed class AllowListEndpointListenerFactory(Func<IpAllowList> allowList, ILogger logger, RelayStats stats, long maxMessageBytes)
     : EndpointListenerFactory
 {
     public override IEndpointListener CreateListener(IEndpointDefinition endpointDefinition) =>
-        new Listener(base.CreateListener(endpointDefinition), allowList, logger, stats);
+        new Listener(base.CreateListener(endpointDefinition), allowList, logger, stats, maxMessageBytes);
 
-    private sealed class Listener(IEndpointListener inner, Func<IpAllowList> allowList, ILogger logger, RelayStats stats)
+    private sealed class Listener(IEndpointListener inner, Func<IpAllowList> allowList, ILogger logger, RelayStats stats, long maxMessageBytes)
         : IEndpointListener
     {
         private static readonly byte[] Denied = Encoding.ASCII.GetBytes("554 5.7.1 Zugriff verweigert: IP-Adresse nicht freigegeben\r\n");
@@ -44,7 +46,7 @@ internal sealed class AllowListEndpointListenerFactory(Func<IpAllowList> allowLi
             {
                 var pipe = await inner.GetPipeAsync(context, cancellationToken).ConfigureAwait(false);
                 var remote = context.RemoteAddress();
-                if (allowList().IsAllowed(remote)) return pipe;
+                if (allowList().IsAllowed(remote)) return new SizeGuardPipe(pipe, maxMessageBytes);
 
                 stats.Rejected();
                 logger.LogWarning("Verbindung von {Ip} abgewiesen: nicht in der Freigabeliste.", remote);
@@ -105,6 +107,9 @@ public static class SenderPolicy
 /// <summary>Legt jede angenommene Mail in der Warteschlange ab.</summary>
 internal sealed class QueueingMessageStore(MailQueue queue, SettingsStore settings, RelayStats stats, ILogger logger) : MessageStore
 {
+    /// <summary>Microsoft Graph nimmt höchstens 500 Empfänger je Mail an.</summary>
+    public const int MaxRecipients = 500;
+
     public override async Task<SmtpResponse> SaveAsync(ISessionContext context, IMessageTransaction transaction, ReadOnlySequence<byte> buffer, CancellationToken cancellationToken)
     {
         var remote = context.RemoteAddress()?.ToString() ?? "";
@@ -115,24 +120,57 @@ internal sealed class QueueingMessageStore(MailQueue queue, SettingsStore settin
             return new SmtpResponse(SmtpReplyCode.SizeLimitExceeded, $"5.3.4 Nachricht zu groß (höchstens {max / 1024 / 1024.0:0.#} MB)");
         }
 
-        var data = buffer.ToArray();
+        // Zu viele Empfänger erst hier abweisen, mit einer einzigen klaren Antwort. Ein 452 je RCPT würde SmtpServer
+        // nach wenigen Fehlern in Folge mit dem Abbruch der Sitzung quittieren (MaxRetryCount).
+        var recipients = transaction.To.Select(t => t.AsAddress()).Where(a => !string.IsNullOrEmpty(a)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        if (recipients > MaxRecipients)
+        {
+            logger.LogWarning("Mail von {Ip} mit {Count} Empfängern abgewiesen: höchstens {Max} erlaubt.", remote, recipients, MaxRecipients);
+            return new SmtpResponse(SmtpReplyCode.TransactionFailed, $"5.5.3 Zu viele Empfänger ({recipients}), höchstens {MaxRecipients} je Mail");
+        }
+
         string subject = "", headerFrom = "";
+        string? rejection = null;
+        var hasMessageId = false;
         try
         {
-            using var ms = new MemoryStream(data, writable: false);
-            var headers = HeaderList.Load(Mail.MessagePreparer.Parser, ms, cancellationToken);
+            // Den SMTP-Puffer direkt lesen statt ihn zu kopieren: Große Mails liegen sonst ein weiteres Mal im Speicher.
+            await using var stream = PipeReader.Create(buffer).AsStream();
+            var headers = await HeaderList.LoadAsync(Mail.MessagePreparer.Parser, stream, cancellationToken);
             subject = Truncate(headers[HeaderId.Subject] ?? "", 200);
-            headerFrom = Truncate(headers[HeaderId.From] is { } f && InternetAddressList.TryParse(f, out var list)
-                ? list.Mailboxes.FirstOrDefault()?.Address ?? "" : "", 200);
+            hasMessageId = !string.IsNullOrEmpty(MimeUtils.ParseMessageId(headers[HeaderId.MessageId] ?? ""));
+
+            // Den Absender in der Kopfzeile genauso prüfen wie den Umschlag, damit das Gerät die Ablehnung sofort bekommt.
+            // Mehrere Absender werden abgewiesen: Sonst ließe sich neben einer erlaubten Adresse eine beliebige zweite mitsenden.
+            var fromHeaders = headers.Where(h => h.Id == HeaderId.From).ToList();
+            var mailboxes = fromHeaders.Count == 1 && InternetAddressList.TryParse(Mail.MessagePreparer.Parser, fromHeaders[0].Value, out var list)
+                ? list.Mailboxes.ToList() : [];
+            if (fromHeaders.Count > 1 || mailboxes.Count > 1)
+                rejection = "5.7.1 Die Mail hat mehrere Absender (From), erlaubt ist genau einer";
+            else if (mailboxes.Count == 1)
+            {
+                headerFrom = Truncate(mailboxes[0].Address, 200);
+                if (!SenderPolicy.IsAllowed(mailboxes[0].Address, settings.Current.Delivery))
+                    rejection = $"5.7.1 Absender {headerFrom} ist nicht erlaubt";
+            }
         }
         catch (Exception ex)
         {
             logger.LogDebug(ex, "Kopfzeilen konnten nicht gelesen werden.");
         }
 
+        if (rejection is not null)
+        {
+            logger.LogWarning("Mail von {Ip} abgewiesen: {Reason}.", remote, rejection[6..]);
+            return new SmtpResponse(SmtpReplyCode.MailboxUnavailable, rejection);
+        }
+
+        // Fehlt die Message-ID, wird sie hier einmal vergeben und mit dem Auftrag gespeichert. So bleibt sie über alle
+        // Versuche und Neustarts gleich, und Exchange kann eine doppelt angekommene Mail erkennen.
+        var messageId = hasMessageId ? null : MimeUtils.GenerateMessageId();
         try
         {
-            var entry = await queue.EnqueueAsync(data, new QueueEntry
+            var entry = await queue.EnqueueAsync(buffer, new QueueEntry
             {
                 ReceivedAt = DateTimeOffset.UtcNow,
                 RemoteIp = remote,
@@ -140,6 +178,7 @@ internal sealed class QueueingMessageStore(MailQueue queue, SettingsStore settin
                 Recipients = transaction.To.Select(t => t.AsAddress()).Where(a => !string.IsNullOrEmpty(a)).ToList()!,
                 Subject = subject,
                 HeaderFrom = headerFrom,
+                MessageId = messageId,
             }, cancellationToken);
             stats.Accepted();
             logger.LogInformation("Mail {Id} angenommen von {Ip}: {From} → {Count} Empfänger, {Size} Bytes.",

@@ -39,12 +39,13 @@ jobs:
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: true
       SETUP_CLIENT_ID: ${{ vars.SETUP_CLIENT_ID }}
-      SIGNING_CERT_PFX_BASE64: ${{ secrets.SIGNING_CERT_PFX_BASE64 }}
-      SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+      # Nur die Information, ob signiert wird. Zertifikat und Kennwort sehen ausschließlich die beiden Signierschritte,
+      # nicht Restore, Tests, Build oder Testinstallation (dort läuft Code aus NuGet-Paketen).
+      SIGNING_ENABLED: ${{ secrets.SIGNING_CERT_PFX_BASE64 != '' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: 10.0.x
 
@@ -72,7 +73,12 @@ jobs:
         run: dotnet test FluSmtpForM365.slnx -c Release
 
       - name: Programm veröffentlichen (inkl. .NET-Laufzeit)
-        run: dotnet publish src/Flu.SmtpForM365 -c Release -r win-x64 --self-contained true -p:Version=${{ env.VERSION }} -o artifacts/publish
+        shell: pwsh
+        run: |
+          dotnet publish src/Flu.SmtpForM365 -c Release -r win-x64 --self-contained true -p:Version=${{ env.VERSION }} -o artifacts/publish
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Nur für die Entwicklung (Daten unter %TEMP%), darf nicht ins MSI. Das Projekt veröffentlicht sie nicht; hier zur Sicherheit.
+          Remove-Item artifacts/publish/appsettings.Development.json -ErrorAction SilentlyContinue
 
       - name: Enthaltene .NET-Laufzeit
         id: runtime
@@ -93,23 +99,13 @@ jobs:
           (Get-Content $file -Raw) -replace '"ClientId":\s*"[^"]*"', ('"ClientId": "' + $env:SETUP_CLIENT_ID + '"') | Set-Content $file -NoNewline -Encoding utf8
           Write-Host "Assistent aktiv (Client-ID $env:SETUP_CLIENT_ID)"
 
-      - name: Zertifikat laden
-        if: env.SIGNING_CERT_PFX_BASE64 != ''
-        shell: pwsh
-        run: |
-          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT_PFX_BASE64))
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
-          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
-          "SIGNING_PFX=$pfx" >> $env:GITHUB_ENV
-
       - name: Programmdateien signieren
-        if: env.SIGNING_CERT_PFX_BASE64 != ''
+        if: env.SIGNING_ENABLED == 'true'
         shell: pwsh
-        run: |
-          & $env:SIGNTOOL sign /f $env:SIGNING_PFX /p $env:SIGNING_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
-            artifacts/publish/Flu.SmtpForM365.exe artifacts/publish/Flu.SmtpForM365.dll
-          if ($LASTEXITCODE) { throw 'Signieren fehlgeschlagen.' }
+        env:
+          SIGNING_CERT_PFX_BASE64: ${{ secrets.SIGNING_CERT_PFX_BASE64 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: ./installer/Sign-Files.ps1 artifacts/publish/Flu.SmtpForM365.exe, artifacts/publish/Flu.SmtpForM365.dll
 
       - name: MSI bauen
         shell: pwsh
@@ -122,12 +118,12 @@ jobs:
           if ($LASTEXITCODE) { throw 'MSI-Build (Update-Test) fehlgeschlagen.' }
 
       - name: MSI signieren
-        if: env.SIGNING_CERT_PFX_BASE64 != ''
+        if: env.SIGNING_ENABLED == 'true'
         shell: pwsh
-        run: |
-          & $env:SIGNTOOL sign /f $env:SIGNING_PFX /p $env:SIGNING_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
-            /d "Fluctus SMTP for Microsoft 365" "artifacts/installer/FluSmtpForM365-$env:VERSION.msi"
-          if ($LASTEXITCODE) { throw 'Signieren fehlgeschlagen.' }
+        env:
+          SIGNING_CERT_PFX_BASE64: ${{ secrets.SIGNING_CERT_PFX_BASE64 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: ./installer/Sign-Files.ps1 "artifacts/installer/FluSmtpForM365-$env:VERSION.msi" -Description 'Fluctus SMTP for Microsoft 365'
 
       - name: Testinstallation (installieren, aktualisieren, entfernen)
         shell: pwsh
@@ -144,12 +140,7 @@ jobs:
           "$h  FluSmtpForM365-$env:VERSION.msi" | Set-Content SHA256SUMS.txt -Encoding ascii
           Get-Content SHA256SUMS.txt
 
-      - name: Zertifikat entfernen
-        if: always() && env.SIGNING_PFX != ''
-        shell: pwsh
-        run: Remove-Item $env:SIGNING_PFX -Force -ErrorAction SilentlyContinue
-
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: installer
           path: |
@@ -157,7 +148,7 @@ jobs:
             artifacts/installer/SHA256SUMS.txt
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: installer-logs
@@ -172,11 +163,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: installer
           path: dist

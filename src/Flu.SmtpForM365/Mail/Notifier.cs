@@ -1,6 +1,5 @@
 using System.Net;
 using Flu.SmtpForM365.Configuration;
-using Flu.SmtpForM365.Graph;
 using Flu.SmtpForM365.Queue;
 using Flu.SmtpForM365.Security;
 using MimeKit;
@@ -8,7 +7,7 @@ using MimeKit;
 namespace Flu.SmtpForM365.Mail;
 
 /// <summary>Benachrichtigt Administratoren über fehlgeschlagene Mails und ablaufende Zertifikate.</summary>
-public sealed class Notifier(GraphMailClient graph, SettingsStore settings, ILogger<Notifier> logger)
+public sealed class Notifier(MailQueue queue, SettingsStore settings, ILogger<Notifier> logger)
 {
     private readonly Queue<DateTimeOffset> _sent = new();
     private DateOnly _lastCertificateWarning;
@@ -62,27 +61,41 @@ public sealed class Notifier(GraphMailClient graph, SettingsStore settings, ILog
         await SendAsync("Relay: Anmeldezertifikat läuft bald ab", builder, ct);
     }
 
-    /// <summary>Sendet eine Mail direkt (ohne Warteschlange), z. B. für Tests aus der Oberfläche.</summary>
-    public async Task SendAsync(string subject, BodyBuilder builder, CancellationToken ct, string? from = null, IEnumerable<string>? to = null)
+    /// <summary>
+    /// Legt die Benachrichtigung in die Warteschlange. So nimmt sie dieselben Wege wie jede andere Mail
+    /// (Postfach-Zuordnung, Versandpostfach, Absender umschreiben) und wird bei Störungen wiederholt.
+    /// </summary>
+    private async Task SendAsync(string subject, BodyBuilder builder, CancellationToken ct)
     {
         var n = settings.Current.Notifications;
-        from ??= n.FromMailbox;
-        var recipients = (to ?? n.Recipients).ToList();
+        var recipients = n.Recipients.Where(r => !string.IsNullOrWhiteSpace(r)).ToList();
         try
         {
+            if (string.IsNullOrWhiteSpace(n.FromMailbox) || recipients.Count == 0)
+                throw new InvalidOperationException("Absender oder Empfänger der Benachrichtigungen fehlen.");
             var msg = new MimeMessage();
-            msg.From.Add(new MailboxAddress("Fluctus SMTP for Microsoft 365", from));
+            msg.From.Add(new MailboxAddress("Fluctus SMTP for Microsoft 365", n.FromMailbox));
             foreach (var r in recipients) msg.To.Add(MailboxAddress.Parse(r));
             msg.Subject = subject;
+            msg.Date = DateTimeOffset.Now;
             msg.Body = builder.ToMessageBody();
             using var ms = new MemoryStream();
             await msg.WriteToAsync(ms, ct);
-            await graph.SendMimeAsync(from, ms.ToArray(), ct);
-            logger.LogInformation("Benachrichtigung „{Subject}“ an {Recipients} gesendet.", subject, string.Join(", ", recipients));
+            var entry = await queue.EnqueueAsync(ms.ToArray(), new QueueEntry
+            {
+                ReceivedAt = DateTimeOffset.UtcNow,
+                RemoteIp = "Relay",
+                EnvelopeFrom = n.FromMailbox,
+                HeaderFrom = n.FromMailbox,
+                Recipients = recipients,
+                Subject = subject,
+                Origin = QueueEntry.NotificationOrigin,
+            }, ct);
+            logger.LogInformation("Benachrichtigung „{Subject}“ an {Recipients} in die Warteschlange gelegt ({Id}).", subject, string.Join(", ", recipients), entry.Id);
         }
         catch (Exception ex)
         {
-            logger.LogError("Benachrichtigung „{Subject}“ konnte nicht gesendet werden: {Error}", subject, ex.Message);
+            logger.LogError("Benachrichtigung „{Subject}“ konnte nicht erstellt werden: {Error}", subject, ex.Message);
         }
     }
 

@@ -94,9 +94,12 @@ Gerät ──SMTP──▶ Freigabeliste (IP) ──▶ Absenderprüfung ──�
 ```
 
 - **Annahme:** Nicht freigegebene IP-Adressen bekommen schon beim Verbindungsaufbau `554` und werden getrennt.
-  Absender prüft das Relay bei `MAIL FROM`, die Größe ebenfalls schon dort.
+  Absender prüft das Relay bei `MAIL FROM`, die Größe ebenfalls schon dort. Nach den Daten prüft es die
+  Kopfzeile `From` genauso: `550`, wenn der Absender nicht erlaubt ist oder `From` mehr als eine Adresse enthält.
 - **Warteschlange:** Jede Mail liegt als `.eml` mit Begleitdatei auf der Festplatte, bevor das Gerät `250 OK`
-  bekommt. Ein Neustart oder Stromausfall verliert keine Mail.
+  bekommt. Ein Neustart oder Stromausfall verliert keine angenommene Mail. Zugestellt wird mindestens einmal:
+  Geht die Antwort von Microsoft Graph verloren, wiederholt das Relay die Zustellung, und die Mail kann in
+  seltenen Fällen doppelt ankommen.
 - **Empfänger:** Maßgeblich ist der SMTP-Umschlag. Bcc-Empfänger stehen nur dort und werden korrekt übernommen.
   Empfänger aus den Kopfzeilen, die nicht im Umschlag stehen, bekommen keine Kopie.
 - **Kleine Mails** (bis ca. 3 MB) gehen unverändert als MIME über `sendMail`. Dafür reicht *Mail.Send*.
@@ -239,7 +242,7 @@ Das Skript
 Ohne `-Microsoft365Only` installiert das Skript zusätzlich das Programm aus einem ZIP-Paket von `build.ps1`
 (dafür braucht der Server die [ASP.NET Core Runtime 10](https://dotnet.microsoft.com/download/dotnet/10.0)).
 
-Exchange übernimmt RBAC-Änderungen mit Verzögerung. Bis zu einer Stunde nach der Einrichtung kann Graph
+Exchange übernimmt RBAC-Änderungen mit Verzögerung. Bis zu 2 Stunden nach der Einrichtung kann Graph
 noch „Zugriff verweigert“ melden. Das Relay wiederholt solche Mails nicht automatisch, Sie können sie in der
 Verwaltung unter „Fehlgeschlagen“ erneut senden.
 
@@ -397,11 +400,12 @@ Das Repository prüft sich selbst auf bekannte Sicherheitslücken und schließt 
 |---|---|
 | Lücken in Paketen | Jeder Build prüft alle direkten und indirekten NuGet-Pakete gegen die GitHub Advisory Database (NuGet Audit) und schlägt bei mittlerer oder höherer Schwere fehl. |
 | Korrektur | Dependabot erstellt bei einer neuen Lücke sofort einen Pull Request, sonst täglich für Paket-Updates und wöchentlich für GitHub Actions. |
-| Übernahme | Sicherheits-, Patch- und Minor-Updates werden automatisch übernommen, sobald Tests, MSI-Build und Testinstallation grün sind. |
+| Übernahme | Für Sicherheits-, Patch- und Minor-Updates schaltet ein Workflow die automatische Übernahme ein. Dass vorher Tests, MSI-Build und Testinstallation grün sein müssen, stellt der Branchschutz sicher (siehe unten). |
 | Veröffentlichung | Täglich prüft ein Workflow, ob es seit dem letzten Release Paket-Updates oder eine neue .NET-Laufzeit gibt, und veröffentlicht dann automatisch ein geprüftes Patch-Release. |
-| Code | CodeQL prüft den Quellcode und die Workflows bei jeder Änderung. |
-| Geheimnisse | Secret Scanning mit Push-Schutz verhindert, dass Kennwörter oder Schlüssel ins Repository gelangen. |
-| `main` | Änderungen landen nur auf `main`, wenn die Prüfung `build` grün ist. |
+
+Dazu gehören zwei Einstellungen im Repository, die nicht im Code stehen und sich hier deshalb nicht nachprüfen
+lassen: ein Branchschutz für `main`, der die Prüfung `build` verlangt, und Secret Scanning mit Push-Schutz.
+Wer das Repository übernimmt oder forkt, muss beides selbst einschalten.
 
 Auf den Servern kommt ein Update an, sobald das neue MSI installiert wird, etwa über die Softwareverteilung.
 Das Tool selbst lädt bewusst nichts automatisch nach (siehe [Sicherheitskonzept](#sicherheitskonzept)).

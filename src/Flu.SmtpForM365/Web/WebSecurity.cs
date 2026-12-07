@@ -114,9 +114,17 @@ public sealed class AdminAccess
     {
         if (user.Identity is not WindowsIdentity wi || !wi.IsAuthenticated || wi.Groups is null) return false;
         // Groups enthält nur aktive Gruppen, keine „nur zum Ablehnen“ (also keine Administratoren ohne Erhöhung).
-        var sids = wi.Groups.Select(g => g.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (sids.Contains(AdministratorsSid)) return true;
-        return AllGroups.Select(Sid).Any(sid => sid is not null && sids.Contains(sid));
+        return IsRelayAdmin(wi.Groups.Select(g => g.Value).ToHashSet(StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Entscheidung anhand der aktiven Gruppen-SIDs eines Benutzers. Eigene Methode, damit Tests sie unabhängig davon prüfen
+    /// können, unter welchem Konto (und ob erhöht) sie laufen.
+    /// </summary>
+    internal bool IsRelayAdmin(IReadOnlySet<string> activeGroupSids)
+    {
+        if (activeGroupSids.Contains(AdministratorsSid)) return true;
+        return AllGroups.Select(Sid).Any(sid => sid is not null && activeGroupSids.Contains(sid));
     }
 
     /// <summary>Ist der Benutzer Administrator, aber ohne Erhöhung (Benutzerkontensteuerung)? Für einen verständlichen Hinweis.</summary>
@@ -129,9 +137,20 @@ public sealed class AdminAccess
         foreach (var g in ConfiguredGroups)
         {
             var sid = Sid(g);
-            if (sid is not null) _logger.LogInformation("Verwaltung freigegeben für {Group} ({Sid}).", g, sid);
+            if (sid is null) continue;
+            if (IsBroad(sid))
+                _logger.LogWarning("Verwaltung freigegeben für {Group} ({Sid}). Das sind praktisch alle Benutzer, bitte eine eigene Gruppe verwenden.", g, sid);
+            else
+                _logger.LogInformation("Verwaltung freigegeben für {Group} ({Sid}).", g, sid);
         }
     }
+
+    /// <summary>Einträge unter Web:AdminGroups, die praktisch jeden Benutzer umfassen (Jeder, Domänen-Benutzer …).</summary>
+    public IReadOnlyList<string> BroadGroups => ConfiguredGroups.Where(g => Sid(g) is { } sid && IsBroad(sid)).ToList();
+
+    internal static bool IsBroad(string sid) =>
+        sid is "S-1-1-0" or "S-1-5-7" or "S-1-5-11" or "S-1-5-4" or "S-1-5-32-545" or "S-1-5-32-546"
+        || sid.StartsWith("S-1-5-21-", StringComparison.OrdinalIgnoreCase) && (sid.EndsWith("-513") || sid.EndsWith("-514") || sid.EndsWith("-515"));
 
     internal string? Sid(string entry)
     {

@@ -18,11 +18,11 @@ GitHub **Security** tab or email **info@fluctus-it.com** (subject "Security flu-
 
 ## Automatische Prüfung / Automated checks
 
-NuGet Audit bei jedem Build, Dependabot-Sicherheitsupdates mit automatischer Übernahme, CodeQL und Secret Scanning.
+NuGet Audit bei jedem Build und Dependabot-Sicherheitsupdates mit automatischer Übernahme.
 Ein täglicher Workflow veröffentlicht Sicherheitsupdates (Pakete und .NET-Laufzeit) automatisch als Patch-Release.
 Details: [README](README.md#sicherheitsupdates).
 
-NuGet audit on every build, Dependabot security updates with auto-merge, CodeQL and secret scanning. A daily
+NuGet audit on every build and Dependabot security updates with auto-merge. A daily
 workflow publishes security fixes (packages and .NET runtime) as a patch release automatically.
 
 ## Unterstützte Versionen / Supported versions

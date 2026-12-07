@@ -17,10 +17,14 @@ public class MachineSetupTests
         File.WriteAllText(Path.Combine(dir, "queue", "a.eml"), "x");
         try
         {
-            MachineSetup.SecureDirectory(dir, me);
+            // Besitzer Administratoren geht nur mit erhöhten Rechten; der Test setzt sich selbst als Besitzer ein.
+            var foreign = MachineSetup.SecureDirectory(dir, me, owner: me);
+            Assert.Empty(foreign);
 
             var acl = new DirectoryInfo(dir).GetAccessControl();
             Assert.True(acl.AreAccessRulesProtected);
+            Assert.Equal(me, acl.GetOwner(typeof(SecurityIdentifier)));
+            Assert.Equal(me, new FileInfo(Path.Combine(dir, "queue", "a.eml")).GetAccessControl().GetOwner(typeof(SecurityIdentifier)));
             var rules = acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToList();
             Assert.Equal(
                 new[] { "S-1-5-18", "S-1-5-32-544", me.Value }.Order(),
@@ -39,6 +43,23 @@ public class MachineSetupTests
         {
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void OnlyAdministratorsSystemAndOwnAccountAreTrustedOwners()
+    {
+        Assert.True(MachineSetup.IsTrustedOwner(new SecurityIdentifier("S-1-5-32-544")));
+        Assert.True(MachineSetup.IsTrustedOwner(new SecurityIdentifier("S-1-5-18")));
+        Assert.False(MachineSetup.IsTrustedOwner(new SecurityIdentifier("S-1-5-21-1-2-3-1001")));
+        Assert.True(MachineSetup.IsTrustedOwner(new SecurityIdentifier("S-1-5-21-1-2-3-1001"), new SecurityIdentifier("S-1-5-21-1-2-3-1001")));
+        Assert.False(MachineSetup.IsTrustedOwner(null));
+    }
+
+    [Fact]
+    public void ClaimParentLeavesSystemFoldersAlone()
+    {
+        Assert.Null(MachineSetup.ClaimParent(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)));
+        Assert.Null(MachineSetup.ClaimParent(Path.GetPathRoot(Environment.SystemDirectory)!));
     }
 
     [Theory]
