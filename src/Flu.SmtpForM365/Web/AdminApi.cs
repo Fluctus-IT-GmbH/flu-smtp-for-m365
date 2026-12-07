@@ -37,7 +37,7 @@ public static class AdminApi
         api.MapGet("/me", (HttpContext ctx) => new { name = ctx.User.Identity?.Name ?? "Entwicklungsmodus" });
 
         api.MapGet("/status", (AppPaths paths, SettingsStore settings, MailQueue queue, RelayStats stats,
-            SmtpHostedService smtp, QueueWorker worker, HttpContext ctx) =>
+            SmtpHostedService smtp, QueueWorker worker, AdminAccess admins, HttpContext ctx) =>
         {
             var s = settings.Current;
             var cert = CertificateStore.Describe(s.Graph.CertificateThumbprint);
@@ -56,7 +56,7 @@ public static class AdminApi
                 stats = new { accepted = stats.AcceptedCount, sent = stats.SentCount, failed = stats.FailedCount, rejected = stats.RejectedCount, stats.LastSentAt },
                 worker = new { worker.LastError, worker.LastErrorAt },
                 limits = new { direct = RelayLimits.DirectSendMaxBytes, effective = RelayLimits.EffectiveMaxMessageBytes(s.Delivery), large = s.Delivery.LargeMessagesEnabled },
-                checks = SecurityChecks.Run(paths, s, cert).ToList(),
+                checks = SecurityChecks.Run(paths, s, cert, settings.LoadProblems, queue.UnreadableCount, admins.BroadGroups).ToList(),
             };
         });
 
@@ -147,9 +147,14 @@ public static class AdminApi
             e.Recipients, e.Subject, e.Size, state = e.State.ToString(), e.Attempts, e.NextAttemptAt, e.LastError, e.FailedAt, e.Origin,
         }));
 
-        api.MapPost("/queue/{id}/retry", (string id, MailQueue queue) => queue.Retry(id) ? Results.Ok() : Results.NotFound());
+        api.MapPost("/queue/{id}/retry", (string id, MailQueue queue) => QueueResult(queue.Retry(id)));
 
-        api.MapDelete("/queue/{id}", (string id, MailQueue queue) => queue.Delete(id) ? Results.Ok() : Results.NotFound());
+        api.MapDelete("/queue/{id}", async (string id, MailQueue queue, RelayDelivery delivery) =>
+        {
+            var result = queue.Delete(id, out var removed);
+            if (removed is not null) await delivery.DiscardDraftAsync(removed, CancellationToken.None);
+            return QueueResult(result);
+        });
 
         api.MapGet("/log", (long? after, RelayLog log) => log.Since(after ?? 0));
 
@@ -221,6 +226,13 @@ public static class AdminApi
         });
         if (requireAuth) callback.RequireAuthorization(WebSecurity.AdminPolicy);
     }
+
+    private static IResult QueueResult(QueueActionResult result) => result switch
+    {
+        QueueActionResult.Done => Results.Ok(),
+        QueueActionResult.Busy => Results.Conflict(new { error = "Die Mail wird gerade zugestellt. Bitte warten, bis der Versuch abgeschlossen ist." }),
+        _ => Results.NotFound(),
+    };
 
     public sealed record TestMailRequest(string From, string To);
 }

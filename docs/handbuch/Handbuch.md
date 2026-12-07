@@ -20,10 +20,12 @@ Fluctus SMTP for Microsoft 365 schließt diese Lücke. Das Relay läuft als Wind
 
 1. Ein Gerät verbindet sich per SMTP mit dem Relay, standardmäßig auf Port 25.
 2. Das Relay prüft, ob die IP-Adresse des Geräts freigegeben ist. Fremde Adressen weist es sofort ab.
-3. Das Relay prüft den Absender und die Größe der Mail.
-4. Die Mail wird auf der Festplatte gespeichert. Erst danach bekommt das Gerät die Bestätigung. Ein Neustart oder Stromausfall verliert keine Mail.
+3. Das Relay prüft den Absender im SMTP-Umschlag und in der Kopfzeile From sowie die Größe der Mail.
+4. Die Mail wird auf der Festplatte gespeichert. Erst danach bekommt das Gerät die Bestätigung. Ein Neustart oder Stromausfall verliert keine angenommene Mail.
 5. Das Relay meldet sich mit einem Zertifikat bei Microsoft 365 an und sendet die Mail über das Postfach des Absenders.
 6. Bei vorübergehenden Störungen versucht es die Zustellung mit wachsendem Abstand erneut. Endgültige Fehler zeigt die Verwaltung unter „Fehlgeschlagen“, auf Wunsch auch per Mail.
+
+Hinweis: Das Relay stellt jede Mail mindestens einmal zu. Geht die Antwort von Microsoft 365 unterwegs verloren, wiederholt es die Zustellung. In seltenen Fällen kommt eine Mail dann doppelt an.
 
 ### Auf einen Blick
 
@@ -62,19 +64,19 @@ Beide Rollen gelten nur für die Postfächer einer Sicherheitsgruppe, wenn Sie e
 
 ### Kein auslesbares Geheimnis
 
-- **Zertifikat statt Kennwort:** Das Relay meldet sich mit einem Zertifikat an. Dessen Schlüssel ist nicht exportierbar und liegt im Zertifikatspeicher des Dienstkontos. Die Konfiguration enthält nur den Fingerabdruck.
+- **Zertifikat statt Kennwort:** Das Relay meldet sich mit einem Zertifikat an. Dessen Schlüssel ist nicht exportierbar. Der Assistent legt es im Zertifikatspeicher des Dienstkontos ab. Das PowerShell-Skript legt es im Computerspeicher (LocalMachine\My) ab und erlaubt nur Administratoren und dem Dienst, den Schlüssel zu verwenden. Die Konfiguration enthält nur den Fingerabdruck.
 - **Geschütztes Datenverzeichnis:** Auf %ProgramData%\Fluctus\SmtpForM365 haben nur SYSTEM, Administratoren und der Dienst Zugriff. Die Verwaltung prüft das laufend.
 - **Eigenes Dienstkonto:** Der Dienst läuft nicht als LocalSystem, sondern unter einem virtuellen Konto mit wenigen Rechten.
 
 ### Kontrollierter Empfang
 
 - Nur freigegebene IP-Adressen und Netze dürfen einliefern. Ohne Eintrag nimmt das Relay von niemandem Mails an.
-- Optional legen Sie fest, welche Absenderadressen oder Domains erlaubt sind.
+- Optional legen Sie fest, welche Absenderadressen oder Domains erlaubt sind. Das Relay prüft den SMTP-Umschlag und die Kopfzeile From. Eine Mail mit mehr als einem Absender in From weist es ab.
 - Die Verwaltung lauscht nur auf localhost und verlangt eine Windows-Anmeldung.
 
 ### Keine Verbindungen außer zu Microsoft 365
 
-Das Relay sendet keine Telemetrie, lädt nichts nach und aktualisiert sich nicht selbst. Updates installieren Sie bewusst, siehe Kapitel „Betrieb“. Jedes Paket wird nachvollziehbar aus dem öffentlichen Quellcode gebaut und vor der Veröffentlichung automatisch auf einem frischen Windows installiert und geprüft.
+Das Relay sendet keine Telemetrie, lädt nichts nach und aktualisiert sich nicht selbst. Als Adressen für die Anmeldung und für Microsoft Graph (AuthorityHost, GraphBaseUrl in der Konfiguration) nimmt es nur Endpunkte von Microsoft an, etwa login.microsoftonline.com und graph.microsoft.com. Updates installieren Sie bewusst, siehe Kapitel „Betrieb“. Jedes Paket wird nachvollziehbar aus dem öffentlichen Quellcode gebaut und vor der Veröffentlichung automatisch auf einem frischen Windows installiert und geprüft.
 
 ## Installation
 
@@ -264,7 +266,7 @@ Die Übersicht zeigt auf einen Blick:
 
 - Mails, die seit dem Start gesendet wurden, in der Warteschlange liegen oder fehlgeschlagen sind, und abgewiesene Verbindungen.
 - Den Zustand von SMTP-Empfang, Verbindung zu Microsoft 365 und Anmeldezertifikat.
-- **Prüfungen:** laufende Sicherheitsprüfungen, etwa der Rechte auf dem Datenverzeichnis, der Absenderregel und der Rechte der Anwendung.
+- **Prüfungen:** laufende Sicherheitsprüfungen, etwa der Rechte auf dem Datenverzeichnis, der Absenderregel und der Rechte der Anwendung. Einen Fehler zeigen sie unter anderem, wenn das Datenverzeichnis einem anderen Konto gehört als SYSTEM, den Administratoren oder dem Dienst, und wenn Web:AdminGroups die Verwaltung für praktisch alle Benutzer freigibt, etwa für Domänen-Benutzer.
 - **Verbindung und Versand:** „Verbindung testen“ meldet sich bei Microsoft 365 an und zeigt die Rechte der Anwendung. „Testmail senden“ schickt eine Mail über ein Postfach Ihrer Wahl.
 
 ### Microsoft 365
@@ -290,6 +292,8 @@ Hinweis: Der Schalter „Große Mails erlauben“ unter „Einstellungen“ änd
 
 - **Ausstehend:** Mails, die gerade zugestellt werden oder auf den nächsten Versuch warten, mit Anzahl der Versuche und dem letzten Fehler.
 - **Fehlgeschlagen:** Mails, die nicht zugestellt werden konnten, mit dem Grund. Mit „Erneut senden“ stellen Sie sie noch einmal zu, etwa nachdem Sie ein Recht ergänzt haben. Mit „Löschen“ entfernen Sie sie.
+
+Benachrichtigungen des Relays laufen ebenfalls über die Warteschlange. Sie nehmen dieselben Wege wie andere Mails, werden bei Störungen wiederholt und erscheinen hier. Eine Mail, die gerade zugestellt wird, lässt sich weder löschen noch erneut senden. Warten Sie, bis der Versuch abgeschlossen ist.
 
 ### Protokoll
 
@@ -343,7 +347,7 @@ Alte Dateien löscht das Relay selbst, alle sechs Stunden und sofort, wenn Sie e
 
 ### Datensicherung und Umzug
 
-Die Einstellungen liegen in %ProgramData%\Fluctus\SmtpForM365\config.json, eigene Startparameter in appsettings.local.json. Sichern Sie beide Dateien mit der üblichen Serversicherung.
+Die Einstellungen liegen in %ProgramData%\Fluctus\SmtpForM365\config.json, eigene Startparameter in appsettings.local.json. Sichern Sie beide Dateien mit der üblichen Serversicherung. Beim Speichern bleibt der vorige Stand der Einstellungen als config.json.bak erhalten.
 
 Das Anmeldezertifikat lässt sich bewusst nicht exportieren. Nach einem Umzug auf einen neuen Server installieren Sie das Paket, übernehmen bei Bedarf die beiden Dateien und führen den Assistenten erneut aus. Er legt ein neues Zertifikat an und hinterlegt es in Microsoft 365.
 
@@ -360,8 +364,12 @@ Einstellungen, die vor dem Start feststehen müssen, tragen Sie in %ProgramData%
 | Meldung oder Beobachtung | Ursache | Abhilfe |
 |---|---|---|
 | Das Gerät bekommt 554 oder die Verbindung wird sofort getrennt. | Die IP-Adresse des Geräts ist nicht freigegeben. | Adresse oder Netz unter „Einstellungen“ bei den IP-Freigaben eintragen. |
-| Das Gerät bekommt 550, Absender nicht erlaubt. | Die Absenderadresse passt zu keiner Absenderregel. | Adresse oder Domain bei den erlaubten Absendern ergänzen. |
-| Das Gerät meldet, die Mail sei zu groß. | Die Mail ist größer als erlaubt. | Große Mails über „Einrichtung ändern“ erlauben und die Höchstgröße anpassen. |
+| Das Gerät bekommt 550, Absender nicht erlaubt. | Die Absenderadresse im SMTP-Umschlag oder in der Kopfzeile From passt zu keiner Absenderregel. | Adresse oder Domain bei den erlaubten Absendern ergänzen. |
+| Das Gerät bekommt 550, mehrere Absender. | Die Kopfzeile From enthält mehr als eine Adresse, oder es gibt mehrere From-Zeilen. | Im Gerät genau eine Absenderadresse eintragen. |
+| Das Gerät meldet, die Mail sei zu groß (552). | Die Mail ist größer als erlaubt. | Große Mails über „Einrichtung ändern“ erlauben und die Höchstgröße anpassen. |
+| Das Gerät bekommt 554, zu viele Empfänger. | Die Mail hat mehr als 500 Empfänger. Mehr nimmt Microsoft 365 je Mail nicht an. | Die Mail im Gerät auf mehrere Mails aufteilen oder eine Verteilerliste als Empfänger nutzen. |
+| Die Übersicht meldet, config.json konnte nicht gelesen werden. | Die Datei wurde von Hand geändert und ist beschädigt. Das Relay startet mit Standardwerten und nimmt keine Mails an. Die beschädigte Datei liegt als Kopie config.json.defekt-Datum daneben. | Die Datei aus config.json.bak oder der Sicherung zurückholen und den Dienst neu starten. Oder die Einstellungen in der Verwaltung neu eintragen. |
+| Die Übersicht meldet einen ungültigen Wert in config.json. | Ein von Hand eingetragener Wert liegt außerhalb des erlaubten Bereichs, etwa eine Freigabe für alle Adressen (/0). | Das Relay ersetzt nur diesen Wert durch einen sicheren. Den Wert in der Verwaltung korrigieren und speichern. |
 | Absender kann nicht senden (ErrorInvalidUser) | Die Absenderadresse ist kein Postfach, etwa eine Verteilerliste, ein Alias oder eine nicht vorhandene Adresse. | Je nach Art der Adresse Versandpostfach eintragen, Postfach-Zuordnung anlegen oder ein freigegebenes Postfach einrichten, siehe „Verteilerlisten, Aliase und Adressen ohne Postfach“. Die Meldung nennt den passenden Schritt. |
 | Absender kann nicht senden (ErrorSendAsDenied) | Das Versandpostfach hat noch kein „Senden als“ für die Verteilerliste, oder Exchange hat das Recht noch nicht übernommen. | „Senden als“ im Assistenten oder mit Add-RecipientPermission erteilen. Bis zu einer Stunde warten, dann unter „Warteschlange“ erneut senden. |
 | Zugriff verweigert (ErrorAccessDenied) | Das Postfach liegt nicht in der Absendergruppe, oder Exchange hat neue Rechte noch nicht übernommen. | Postfach in die Gruppe aufnehmen. Nach einer Änderung bis zu zwei Stunden warten, dann unter „Warteschlange“ erneut senden. |

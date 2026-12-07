@@ -11,6 +11,7 @@ using Flu.SmtpForM365.Smtp;
 using MailKit;
 using MailKit.Net.Smtp;
 using MailKit.Security;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using MimeKit;
 
@@ -81,7 +82,8 @@ public sealed class RelayHarness : IAsyncDisposable
     public QueueWorker Worker { get; }
     public int Port { get; }
 
-    public RelayHarness(Func<RelaySettings, RelaySettings>? configure = null, string allow = "127.0.0.1")
+    /// <param name="logs">Optional: Protokoll des SMTP-Servers, z. B. ein <see cref="Logging.RelayLog"/>.</param>
+    public RelayHarness(Func<RelaySettings, RelaySettings>? configure = null, string allow = "127.0.0.1", ILoggerFactory? logs = null)
     {
         Paths = new AppPaths(Directory.CreateTempSubdirectory("relaytest-").FullName);
         Settings = new SettingsStore(Paths, NullLogger<SettingsStore>.Instance);
@@ -98,8 +100,8 @@ public sealed class RelayHarness : IAsyncDisposable
         Queue = new MailQueue(Paths, NullLogger<MailQueue>.Instance);
         var client = new GraphMailClient(new HttpClient(Graph), new FakeTokens(), Settings);
         var delivery = new RelayDelivery(client, Settings, NullLogger<RelayDelivery>.Instance);
-        var notifier = new Notifier(client, Settings, NullLogger<Notifier>.Instance);
-        Smtp = new SmtpHostedService(Settings, Queue, Stats, NullLogger<SmtpHostedService>.Instance);
+        var notifier = new Notifier(Queue, Settings, NullLogger<Notifier>.Instance);
+        Smtp = new SmtpHostedService(Settings, Queue, Stats, logs?.CreateLogger<SmtpHostedService>() ?? NullLogger<SmtpHostedService>.Instance);
         Worker = new QueueWorker(Queue, delivery, notifier, Settings, Stats, Paths, NullLogger<QueueWorker>.Instance);
     }
 
@@ -147,6 +149,64 @@ public sealed class RelayHarness : IAsyncDisposable
         Worker.Dispose();
         Smtp.Dispose();
         try { Directory.Delete(Paths.DataDirectory, true); } catch { /* Dateien evtl. noch offen */ }
+    }
+}
+
+/// <summary>
+/// Minimaler SMTP-Client auf Socket-Ebene. Zeigt die Antworten des Servers ungefiltert, ohne dass
+/// MailKit vorher selbst prüft (z. B. die Größe) oder Befehle anders formuliert.
+/// </summary>
+public sealed class RawSmtp : IDisposable
+{
+    private readonly TcpClient _tcp;
+    private readonly NetworkStream _stream;
+    private readonly StreamReader _reader;
+
+    private RawSmtp(TcpClient tcp)
+    {
+        _tcp = tcp;
+        _stream = tcp.GetStream();
+        _stream.ReadTimeout = 20_000;
+        _reader = new StreamReader(_stream, new UTF8Encoding(false));
+    }
+
+    public static async Task<(RawSmtp Client, string Greeting)> ConnectAsync(int port)
+    {
+        var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, port);
+        var client = new RawSmtp(tcp);
+        return (client, await client.ReadReplyAsync());
+    }
+
+    /// <summary>Sendet eine Befehlszeile (CRLF wird angehängt) und liefert die vollständige Antwort.</summary>
+    public async Task<string> CommandAsync(string line)
+    {
+        await WriteAsync(Encoding.UTF8.GetBytes(line + "\r\n"));
+        return await ReadReplyAsync();
+    }
+
+    public async Task WriteAsync(byte[] data)
+    {
+        await _stream.WriteAsync(data);
+        await _stream.FlushAsync();
+    }
+
+    /// <summary>Liest eine (auch mehrzeilige) Antwort; leer, wenn der Server die Verbindung schließt.</summary>
+    public async Task<string> ReadReplyAsync()
+    {
+        var sb = new StringBuilder();
+        while (await _reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20)) is { } line)
+        {
+            sb.Append(line).Append('\n');
+            if (line.Length < 4 || line[3] != '-') break;
+        }
+        return sb.ToString();
+    }
+
+    public void Dispose()
+    {
+        _reader.Dispose();
+        _tcp.Dispose();
     }
 }
 
@@ -225,8 +285,46 @@ public class EndToEndTests
         await using var h = new RelayHarness();
         await h.StartAsync();
 
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => h.SendAsync(Mail("Zu groß", 4 * 1024 * 1024)));
-        Assert.True(ex is SmtpCommandException or SmtpProtocolException or IOException, ex.ToString());
+        // MailKit kennt die Höchstgröße aus der EHLO-Antwort (SIZE) und bricht mit 552 ab.
+        var ex = await Assert.ThrowsAsync<SmtpCommandException>(() => h.SendAsync(Mail("Zu groß", 4 * 1024 * 1024)));
+        Assert.Equal(SmtpStatusCode.ExceededStorageAllocation, ex.StatusCode);
+        Assert.Empty(h.Graph.Requests);
+        Assert.Equal((0, 0), h.Queue.Counts());
+    }
+
+    [Fact]
+    public async Task ServerRejectsOversizedMailWith552()
+    {
+        await using var h = new RelayHarness();
+        await h.StartAsync();
+        var max = RelayLimits.EffectiveMaxMessageBytes(h.Settings.Current.Delivery);
+
+        var (smtp, greeting) = await RawSmtp.ConnectAsync(h.Port);
+        using (smtp)
+        {
+            Assert.StartsWith("220 ", greeting);
+            var ehlo = await smtp.CommandAsync("EHLO client.test");
+            Assert.Matches($"250[- ]SIZE {max}\n", ehlo);
+
+            // Angekündigte Größe zu groß: Abweisung schon bei MAIL FROM.
+            Assert.StartsWith("552 ", await smtp.CommandAsync($"MAIL FROM:<scanner@firma.de> SIZE={max + 1}"));
+
+            // Ohne Ankündigung: Abweisung, sobald die Grenze überschritten ist (SizeGuardPipe; knappe Fälle: OversizeTests).
+            Assert.StartsWith("250 ", await smtp.CommandAsync("MAIL FROM:<scanner@firma.de>"));
+            Assert.StartsWith("250 ", await smtp.CommandAsync("RCPT TO:<anna@firma.de>"));
+            Assert.StartsWith("354 ", await smtp.CommandAsync("DATA"));
+            var data = new StringBuilder("From: scanner@firma.de\r\nTo: anna@firma.de\r\nSubject: Zu gross\r\n\r\n");
+            while (data.Length <= max + 256 * 1024) data.Append('a', 998).Append("\r\n");
+            data.Append(".\r\n");
+            // Der Server darf schon antworten, bevor alles gesendet ist; deshalb parallel lesen.
+            var writing = Task.Run(async () =>
+            {
+                try { await smtp.WriteAsync(Encoding.ASCII.GetBytes(data.ToString())); }
+                catch (Exception e) when (e is IOException or ObjectDisposedException) { /* Server hat schon abgebrochen */ }
+            });
+            Assert.StartsWith("552 ", await smtp.ReadReplyAsync());
+            await writing;
+        }
         Assert.Empty(h.Graph.Requests);
         Assert.Equal((0, 0), h.Queue.Counts());
     }
@@ -237,8 +335,10 @@ public class EndToEndTests
         await using var h = new RelayHarness(allow: "10.9.9.9");
         await h.StartAsync();
 
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => h.SendAsync(Mail()));
-        Assert.True(ex is SmtpCommandException { StatusCode: (SmtpStatusCode)554 } or SmtpProtocolException or IOException, ex.ToString());
+        // Der Server begrüßt nicht freigegebene Clients mit 554 statt 220; MailKit meldet das schon bei ConnectAsync.
+        var ex = await Assert.ThrowsAsync<SmtpCommandException>(() => h.SendAsync(Mail()));
+        Assert.Equal(SmtpStatusCode.TransactionFailed, ex.StatusCode);
+        Assert.Contains("5.7.1", ex.Message);
         await RelayHarness.WaitUntil(() => h.Stats.RejectedCount == 1, "Abweisung nicht gezählt");
         Assert.Equal((0, 0), h.Queue.Counts());
     }

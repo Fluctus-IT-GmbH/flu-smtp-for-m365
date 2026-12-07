@@ -32,6 +32,8 @@ public sealed class SetupService : IDisposable
 
     private SetupJob? _job;
     private PendingSignIn? _pending;
+    // Lauf, dessen Anmeldecode gerade gegen Token getauscht wird. Solange gilt er schon als gestartet.
+    private SetupJob? _signingIn;
 
     public SetupService(SetupOptions options, SettingsStore settings, ISetupCertificates certificates, ITokenProvider relayTokens,
         HttpClient http, ILogger<SetupService> logger)
@@ -117,7 +119,9 @@ public sealed class SetupService : IDisposable
 
         lock (_lock)
         {
-            if (_job is { State: JobState.Running })
+            // Ein Lauf, der noch auf die Rückkehr aus dem Browser wartet, wird ersetzt (sein state gilt dann nicht mehr).
+            // Ist die Anmeldung schon zurück oder läuft die Einrichtung, bleibt es bei diesem einen Lauf.
+            if (_job is { State: JobState.Running } || _signingIn is not null)
                 throw new InvalidOperationException("Es läuft bereits eine Einrichtung. Bitte warten, bis sie fertig ist.");
             var job = new SetupJob { Id = Guid.NewGuid().ToString("N"), Request = request, StartedBy = startedBy };
             job.Step("signin").State = StepState.Running;
@@ -155,6 +159,7 @@ public sealed class SetupService : IDisposable
                 throw new SetupException("Diese Anmeldung gehört zu keinem gestarteten Einrichtungslauf. Bitte den Assistenten neu starten.");
             pending = _pending;
             _pending = null;
+            _signingIn = pending.Job;
         }
 
         var job = pending.Job;
@@ -192,14 +197,26 @@ public sealed class SetupService : IDisposable
                 job.State = JobState.Running;
                 job.Tenant = session.TenantId;
                 job.Admin = session.Upn;
+                _signingIn = null;
             }
             _logger.LogInformation("Rechte im Anmeldetoken: {Scopes}", SetupHttp.Str(accessClaims["scp"]) ?? "(keine)");
             Done(job, "signin", $"Angemeldet als {session.Upn} im Mandanten {session.TenantId}.");
             RunTask = Task.Run(() => RunAsync(job, session, _shutdown.Token), CancellationToken.None);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Browser hat die Rückleitung abgebrochen: Lauf beenden, damit ein neuer Start möglich ist.
+            Fail(job, "signin", new SetupException("Die Anmeldung wurde abgebrochen. Bitte den Assistenten neu starten."));
+            throw;
+        }
+        catch (Exception ex)
         {
             Fail(job, "signin", ex);
+        }
+        finally
+        {
+            lock (_lock)
+                if (_signingIn == job) _signingIn = null;
         }
     }
 
@@ -343,7 +360,8 @@ public sealed class SetupService : IDisposable
             string? targetScope = null;
             if (groupDn is not null)
             {
-                var recipientFilter = $"MemberOfGroup -eq '{groupDn}'";
+                // Der DN kommt aus Exchange und kann Hochkommas enthalten (z. B. „O'Neil“): als OPATH-Zeichenkette maskieren.
+                var recipientFilter = $"MemberOfGroup -eq {OpathString(groupDn)}";
                 var scope = (await exo.InvokeAsync("Get-ManagementScope", null, ct))
                     .FirstOrDefault(x => string.Equals(SetupHttp.Str(x["Name"]), scopeName, StringComparison.OrdinalIgnoreCase));
                 if (scope is null)
@@ -521,7 +539,7 @@ public sealed class SetupService : IDisposable
     {
         const string current = "group";
         Running(job, current);
-        var groupFilter = new JsonObject { ["Filter"] = $"PrimarySmtpAddress -eq '{r.GroupAddress}'" };
+        var groupFilter = new JsonObject { ["Filter"] = $"PrimarySmtpAddress -eq {OpathString(r.GroupAddress)}" };
         var group = (await exo.InvokeAsync("Get-DistributionGroup", groupFilter, ct)).FirstOrDefault();
         var groupWarning = "";
         if (group is null)
@@ -617,7 +635,23 @@ public sealed class SetupService : IDisposable
 
     /// <summary>Empfänger zu einer Adresse, auch über zusätzliche Adressen (Aliase). null, wenn es keinen gibt.</summary>
     private static async Task<JsonObject?> FindRecipientAsync(ExchangeAdminClient exo, string address, CancellationToken ct) =>
-        (await exo.InvokeAsync("Get-Recipient", new JsonObject { ["Filter"] = $"EmailAddresses -eq 'smtp:{address}'" }, ct)).FirstOrDefault();
+        (await exo.InvokeAsync("Get-Recipient", new JsonObject { ["Filter"] = $"EmailAddresses -eq {OpathString("smtp:" + address)}" }, ct)).FirstOrDefault();
+
+    /// <summary>
+    /// Wert als Zeichenkette für einen OPATH-Filter von Exchange. Exchange liest Filter nach den Regeln von PowerShell:
+    /// In '…' steht ein Hochkomma (auch ein typografisches) verdoppelt. Sonst könnte ein Gruppenname den Filter
+    /// abbrechen oder um weitere Bedingungen erweitern.
+    /// </summary>
+    internal static string OpathString(string value)
+    {
+        var sb = new StringBuilder(value.Length + 2).Append('\'');
+        foreach (var c in value)
+        {
+            sb.Append(c);
+            if (c is '\'' or '‘' or '’' or '‚' or '‛') sb.Append(c);
+        }
+        return sb.Append('\'').ToString();
+    }
 
     private static bool SameScope(JsonNode a, string? targetScope)
     {

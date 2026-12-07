@@ -7,11 +7,12 @@ public sealed record LogEntry(long Seq, DateTimeOffset Time, string Level, strin
 
 /// <summary>
 /// Schreibt das Protokoll in Tagesdateien (logs\relay-JJJJMMTT.log) und hält die letzten
-/// Einträge für die Oberfläche im Speicher. Steuerzeichen werden vorher entfernt.
+/// Einträge für die Oberfläche im Speicher. Jeder Eintrag bleibt eine Zeile (siehe <see cref="Clean"/>).
 /// </summary>
 public sealed class RelayLog : ILoggerProvider
 {
     private const int BufferSize = 2000;
+    private const char NextLine = (char)0x85, LineSeparator = (char)0x2028, ParagraphSeparator = (char)0x2029;
     private readonly string _dir;
     private readonly LogEntry[] _ring = new LogEntry[BufferSize];
     private readonly Lock _lock = new();
@@ -78,11 +79,27 @@ public sealed class RelayLog : ILoggerProvider
         sb.Append(e.Time.ToString("yyyy-MM-dd HH:mm:ss.fff")).Append(' ').Append(e.Level.PadRight(7))
           .Append(' ').Append(e.Category).Append(": ").AppendLine(e.Message);
 
+    /// <summary>
+    /// Macht eine Meldung einzeilig. Werte aus SMTP-Daten oder Fehlertexten dürfen keine
+    /// Zeile beginnen, die wie ein eigener Eintrag aussieht. Zeilenumbrüche (CR, LF, NEL,
+    /// U+2028, U+2029) erscheinen deshalb sichtbar als \r, \n bzw. \uXXXX, andere
+    /// Steuerzeichen außer Tab als Leerzeichen. Der Logger erzeugt selbst keine
+    /// mehrzeiligen Meldungen (Ausnahmen hängt er mit „ | “ an), es geht also nichts verloren.
+    /// </summary>
     internal static string Clean(string s)
     {
         var sb = new StringBuilder(s.Length);
         foreach (var c in s)
-            sb.Append(c is '\n' or '\t' || !char.IsControl(c) ? c : ' ');
+        {
+            switch (c)
+            {
+                case '\t': sb.Append(c); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case NextLine or LineSeparator or ParagraphSeparator: sb.Append("\\u").Append(((int)c).ToString("X4")); break;
+                default: sb.Append(char.IsControl(c) ? ' ' : c); break;
+            }
+        }
         return sb.ToString();
     }
 

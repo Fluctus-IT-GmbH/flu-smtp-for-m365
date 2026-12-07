@@ -4,6 +4,7 @@ using Flu.SmtpForM365.Configuration;
 using Flu.SmtpForM365.Graph;
 using Flu.SmtpForM365.Queue;
 using MimeKit;
+using MimeKit.IO;
 
 namespace Flu.SmtpForM365.Mail;
 
@@ -32,6 +33,13 @@ public sealed class RelayDelivery(GraphMailClient graph, SettingsStore settings,
     /// <param name="saveProgress">Speichert den Entwurfsstand (null = kein Entwurf), damit eine Wiederholung dort weitermacht.</param>
     public async Task<DeliveryPath> DeliverAsync(QueueEntry entry, Stream raw, Func<DraftProgress?, Task> saveProgress, CancellationToken ct)
     {
+        var draft = new DraftState(entry.Draft, saveProgress);
+
+        // Senden war schon angestoßen: zuerst auf dem eigenen Postfach klären, ob der Entwurf weg ist. Das gilt auch dann,
+        // wenn Zuordnung oder Versandpostfach inzwischen geändert wurden, sonst ginge die Mail ein zweites Mal hinaus.
+        if (entry.Draft is { SendRequested: true, DraftId.Length: > 0 } requested && await FinishRequestedDraftAsync(entry, requested, draft, ct))
+            return DeliveryPath.Draft;
+
         var delivery = settings.Current.Delivery;
         MimeMessage msg;
         try
@@ -43,16 +51,16 @@ public sealed class RelayDelivery(GraphMailClient graph, SettingsStore settings,
             throw new DeliveryRejectedException("Die Mail ist kein gültiges MIME-Format: " + ex.Message);
         }
 
-        var prepared = MessagePreparer.Prepare(msg, entry.EnvelopeFrom, entry.Recipients, delivery);
+        var prepared = MessagePreparer.Prepare(msg, entry.EnvelopeFrom, entry.Recipients, delivery,
+            checkSender: entry.Origin != QueueEntry.NotificationOrigin, messageId: entry.MessageId);
         var routes = Routes(prepared, delivery);
         var normal = routes[0];
         var key = $"{prepared.Sender}|{prepared.Mailbox}|{delivery.SendingMailbox}|{delivery.RewriteUnknownSenders}";
 
         // Ein begonnener Entwurf wird auf seinem Weg zu Ende geführt; sonst zuerst der Weg, der zuletzt funktioniert hat.
-        if (entry.Draft is { } begun) Prefer(routes, r => Same(r.Mailbox, begun.Mailbox) && r.Rewrite == begun.Rewritten);
+        if (draft.Progress is { } begun) Prefer(routes, r => Same(r.Mailbox, begun.Mailbox) && r.Rewrite == begun.Rewritten);
         else if (_known.TryGetValue(key, out var known) && known.Until > DateTimeOffset.UtcNow) Prefer(routes, r => r == known.Route);
 
-        var draft = new DraftState(entry.Draft, saveProgress);
         var failures = new List<(Route Route, GraphException Error)>();
         foreach (var route in routes)
         {
@@ -88,6 +96,40 @@ public sealed class RelayDelivery(GraphMailClient graph, SettingsStore settings,
         }
 
         throw NoRouteError(prepared, delivery, failures);
+    }
+
+    /// <summary>
+    /// Führt einen Entwurf zu Ende, dessen Senden schon angestoßen war. true: erledigt (gesendet oder schon weg).
+    /// false: Das Postfach kann nicht mehr senden, der Entwurf ist entfernt, die normalen Wege kommen dran.
+    /// </summary>
+    private async Task<bool> FinishRequestedDraftAsync(QueueEntry entry, DraftProgress p, DraftState draft, CancellationToken ct)
+    {
+        if (!await graph.MessageExistsAsync(p.Mailbox, p.DraftId, ct))
+        {
+            logger.LogInformation("Mail {Id}: Entwurf ist nicht mehr vorhanden, gilt als gesendet.", entry.Id);
+            return true;
+        }
+        try
+        {
+            // Alle Anhänge sind schon hochgeladen, SendRequested wird erst danach gesetzt: nur noch senden.
+            await graph.SendDraftAsync(p.Mailbox, p.DraftId, ct);
+            logger.LogInformation("Mail {Id} über Postfach {Mailbox} gesendet (Entwurf, erneuter Versuch).", entry.Id, p.Mailbox);
+            return true;
+        }
+        catch (GraphException ex) when (ex.Status == System.Net.HttpStatusCode.NotFound)
+        {
+            // Eben war der Entwurf noch da, jetzt nicht mehr: Er wurde inzwischen gesendet.
+            logger.LogInformation("Mail {Id}: Entwurf ist nicht mehr vorhanden, gilt als gesendet.", entry.Id);
+            return true;
+        }
+        catch (GraphException ex) when (!ex.IsTransient && SenderCodes.Contains(ex.Code))
+        {
+            logger.LogInformation("Mail {Id}: Postfach {Mailbox} kann den Entwurf nicht senden ({Code}), beginne neu.", entry.Id, p.Mailbox, ex.Code);
+            try { await graph.DeleteMessageAsync(p.Mailbox, p.DraftId, ct); }
+            catch (GraphException) { /* bleibt im Entwurfsordner liegen, schadet nicht */ }
+            await draft.SetAsync(null);
+            return false;
+        }
     }
 
     /// <summary>Wege in der Reihenfolge, in der sie versucht werden.</summary>
@@ -158,17 +200,24 @@ public sealed class RelayDelivery(GraphMailClient graph, SettingsStore settings,
         // Eine begonnene Entwurfszustellung wird immer auf diesem Weg zu Ende geführt.
         if (draft.Progress is null)
         {
-            using var ms = new MemoryStream();
-            await msg.WriteToAsync(FormatOptions.Default, ms, ct);
-            if (ms.Length <= RelayLimits.DirectSendMaxBytes)
+            // Erst nur messen: Eine große Mail soll nicht noch einmal komplett in den Speicher geschrieben werden.
+            long size;
+            using (var measure = new MeasuringStream())
             {
+                await msg.WriteToAsync(FormatOptions.Default, measure, ct);
+                size = measure.Length;
+            }
+            if (size <= RelayLimits.DirectSendMaxBytes)
+            {
+                using var ms = new MemoryStream((int)size);
+                await msg.WriteToAsync(FormatOptions.Default, ms, ct);
                 await graph.SendMimeAsync(route.Mailbox, ms.ToArray(), ct);
                 logger.LogInformation("Mail {Id} über Postfach {Mailbox} gesendet ({Size} Bytes, direkt).", entry.Id, route.Mailbox, ms.Length);
                 return DeliveryPath.Direct;
             }
             if (!delivery.LargeMessagesEnabled)
                 throw new DeliveryRejectedException(
-                    $"Die Mail ist nach der Aufbereitung {ms.Length / 1024 / 1024.0:0.0} MB groß. Große Mails sind nicht aktiviert (Einstellung „Große Mails“).");
+                    $"Die Mail ist nach der Aufbereitung {size / 1024 / 1024.0:0.0} MB groß. Große Mails sind nicht aktiviert (Einstellung „Große Mails“).");
         }
 
         await DeliverAsDraftAsync(entry, msg, route, draft, ct);
@@ -183,18 +232,9 @@ public sealed class RelayDelivery(GraphMailClient graph, SettingsStore settings,
         if (progress is not null && (!Same(progress.Mailbox, route.Mailbox) || progress.Rewritten != route.Rewrite))
         {
             // Zuordnung oder Weg wurde inzwischen geändert: alten Entwurf aufräumen und neu beginnen.
+            // Ein schon angestoßenes Senden kommt hier nicht an, das klärt FinishRequestedDraftAsync vorher.
             await graph.DeleteMessageAsync(progress.Mailbox, progress.DraftId, ct);
             progress = null;
-        }
-
-        if (progress is { SendRequested: true })
-        {
-            // Senden wurde schon angestoßen, das Ergebnis war aber unklar.
-            if (!await graph.MessageExistsAsync(progress.Mailbox, progress.DraftId, ct))
-            {
-                logger.LogInformation("Mail {Id}: Entwurf ist nicht mehr vorhanden, gilt als gesendet.", entry.Id);
-                return;
-            }
         }
 
         if (progress is not null && !await graph.MessageExistsAsync(progress.Mailbox, progress.DraftId, ct))
@@ -241,6 +281,8 @@ public sealed class RelayDelivery(GraphMailClient graph, SettingsStore settings,
                 var url = await graph.CreateUploadSessionAsync(progress.Mailbox, progress.DraftId, item, ct);
                 await graph.UploadAsync(url, a.Content, ct);
             }
+            // Scheitert hier das Schreiben der Begleitdatei, gilt der Stand im Speicher weiter. Erst nach einem Neustart
+            // wird der Anhang erneut hochgeladen und steht dann doppelt im Entwurf. Bewusst hingenommen (mindestens einmal).
             progress = progress with { UploadedAttachments = [.. progress.UploadedAttachments, i] };
             await draft.SetAsync(progress);
         }
@@ -249,6 +291,25 @@ public sealed class RelayDelivery(GraphMailClient graph, SettingsStore settings,
         await draft.SetAsync(progress);
         await graph.SendDraftAsync(progress.Mailbox, progress.DraftId, ct);
         logger.LogInformation("Mail {Id} über Postfach {Mailbox} gesendet ({Count} Anhänge, Entwurf).", entry.Id, progress.Mailbox, attachments.Count);
+    }
+
+    /// <summary>
+    /// Einen begonnenen, nicht gesendeten Entwurf entfernen, wenn die Mail aufgegeben oder gelöscht wird.
+    /// Sonst bleibt er im Entwurfsordner des Postfachs liegen, samt Inhalt und Anhängen.
+    /// </summary>
+    public async Task DiscardDraftAsync(QueueEntry entry, CancellationToken ct)
+    {
+        if (entry.Draft is not { DraftId.Length: > 0 } p) return;
+        try
+        {
+            await graph.DeleteMessageAsync(p.Mailbox, p.DraftId, ct);
+            logger.LogInformation("Mail {Id}: Entwurf im Postfach {Mailbox} entfernt.", entry.Id, p.Mailbox);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Mail {Id}: Entwurf im Postfach {Mailbox} konnte nicht entfernt werden, bitte dort im Ordner Entwürfe löschen. {Error}",
+                entry.Id, p.Mailbox, ex.Message);
+        }
     }
 
     /// <summary>Aktueller Entwurfsstand dieser Zustellung, jede Änderung wird sofort gespeichert.</summary>

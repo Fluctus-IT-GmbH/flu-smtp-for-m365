@@ -46,6 +46,31 @@ public class AdminAccessTests
         Assert.Equal("S-1-5-21-1-2-3-1001", access.Sid("FIRMA\\Relay-Admins"));
         Assert.Equal("S-1-5-21-1-2-3-1001", access.Sid("FIRMA\\Relay-Admins"));
         Assert.Equal(1, calls);
+
+        // Zwischenspeicher abgelaufen, Domäne nicht erreichbar: neue Abfrage, der bekannte Wert bleibt.
+        answer = null;
+        Expire(access, "FIRMA\\Relay-Admins");
+        Assert.Equal("S-1-5-21-1-2-3-1001", access.Sid("FIRMA\\Relay-Admins"));
+        Assert.Equal(2, calls);
+
+        // Danach gilt der Wert wieder als frisch und wird nicht sofort erneut abgefragt.
+        Assert.Equal("S-1-5-21-1-2-3-1001", access.Sid("FIRMA\\Relay-Admins"));
+        Assert.Equal(2, calls);
+
+        // Mitglieder der Gruppe behalten den Zugriff.
+        Assert.True(access.IsRelayAdmin(new HashSet<string>(["S-1-5-21-1-2-3-1001"])));
+    }
+
+    /// <summary>
+    /// Lässt einen Eintrag im Zwischenspeicher altern. AdminAccess liest die Uhr direkt; ohne Änderung am
+    /// Produktivcode geht das nur über das private Feld. Wird das Feld umbenannt, schlägt der Test hier fehl.
+    /// </summary>
+    private static void Expire(AdminAccess access, string entry)
+    {
+        var field = typeof(AdminAccess).GetField("_cache", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var cache = Assert.IsType<System.Collections.Concurrent.ConcurrentDictionary<string, (string? Sid, DateTimeOffset At)>>(field?.GetValue(access));
+        var (sid, _) = cache[entry];
+        cache[entry] = (sid, DateTimeOffset.UtcNow.AddDays(-1));
     }
 
     [Fact]
