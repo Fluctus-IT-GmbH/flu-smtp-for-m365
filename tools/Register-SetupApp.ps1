@@ -18,14 +18,14 @@
     Benötigt nur das Modul Microsoft.Graph.Authentication.
 
 .EXAMPLE
-    .\Register-SetupApp.ps1 -GitHubRepository SvenBalje/flu-smtp-for-m365
+    .\Register-SetupApp.ps1 -GitHubRepository Fluctus-IT-GmbH/flu-smtp-for-m365
 #>
 [CmdletBinding()]
 param(
     [string] $DisplayName = 'Fluctus SMTP – Einrichtung',
     [string] $TenantId,
     [string] $GitHubRepository,
-    [string] $MarketingUrl = 'https://github.com/SvenBalje/flu-smtp-for-m365',
+    [string] $MarketingUrl = 'https://github.com/Fluctus-IT-GmbH/flu-smtp-for-m365',
     [string] $LogoPath = (Join-Path $PSScriptRoot 'SetupAppLogo.png')
 )
 
