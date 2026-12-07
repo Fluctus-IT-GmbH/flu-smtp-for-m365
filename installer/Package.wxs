@@ -35,8 +35,8 @@
 
     <Icon Id="app.ico" SourceFile="..\src\Flu.SmtpForM365\app.ico" />
     <Property Id="ARPPRODUCTICON" Value="app.ico" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/SvenBalje/flu-smtp-for-m365" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/SvenBalje/flu-smtp-for-m365#readme" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Fluctus-IT-GmbH/flu-smtp-for-m365" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Fluctus-IT-GmbH/flu-smtp-for-m365#readme" />
     <Property Id="ARPCOMMENTS" Value="Verwaltung: http://localhost:9025" />
     <!-- Zusätzliche Gruppen für die Verwaltung, z. B. msiexec /i … ADMINGROUPS="FIRMA\Relay-Admins" (mehrere mit Semikolon). -->
     <Property Id="ADMINGROUPS" Secure="yes" />
